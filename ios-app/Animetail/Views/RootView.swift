@@ -33,6 +33,8 @@ struct RootView: View {
         .environment(MangaLibraryStore())
         .environment(TrackingStore())
         .environment(ExtensionStore())
+        .environment(RepoStore())
+        .environment(SuwayomiBridgeClient())
         .environment(DownloadManager())
         .environment(HistoryStore())
 }

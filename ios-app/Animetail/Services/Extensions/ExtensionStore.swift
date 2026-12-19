@@ -121,6 +121,52 @@ final class ExtensionStore {
     }
 
     @MainActor
+    func installFromRepoEntry(_ entry: RepoExtensionEntry) async throws -> ExtensionModule {
+        if let manifestURL = entry.manifestURL, !manifestURL.isEmpty {
+            return try await install(manifestURLString: manifestURL)
+        }
+        guard let scriptURLString = entry.scriptURL,
+              let scriptURL = URL(string: scriptURLString)
+        else {
+            throw ExtensionStoreError.invalidURL
+        }
+        let scriptData = try await fetchData(from: scriptURL)
+        guard let scriptSource = String(data: scriptData, encoding: .utf8),
+              !scriptSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            throw ExtensionStoreError.emptyScript
+        }
+        let module = ExtensionModule(
+            manifestURL: scriptURLString,
+            sourceName: entry.name,
+            iconUrl: entry.iconURL?.absoluteString,
+            authorName: nil,
+            version: entry.version,
+            language: entry.language,
+            streamType: entry.mediaType,
+            qualityType: nil,
+            baseUrl: entry.baseURL,
+            searchBaseUrl: nil,
+            scriptUrl: scriptURLString,
+            type: entry.mediaType,
+            asyncJS: true,
+            softsub: false,
+            scriptSource: scriptSource,
+            installedAt: Date()
+        )
+        if let idx = modules.firstIndex(where: { $0.id == module.id }) {
+            modules[idx] = module
+        } else {
+            modules.append(module)
+        }
+        if activeModuleId == nil {
+            activeModuleId = module.id
+        }
+        save()
+        return module
+    }
+
+    @MainActor
     func refresh(_ module: ExtensionModule) async throws {
         _ = try await install(manifestURLString: module.manifestURL)
     }
