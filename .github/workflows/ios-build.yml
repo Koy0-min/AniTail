@@ -41,7 +41,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ios-app/ThirdParty/OpenJDK
-          key: openjdk-mobile-ios-arm64-zero-master-v1
+          key: openjdk-mobile-ios-arm64-zero-master-v2
           restore-keys: |
             openjdk-mobile-ios-arm64-zero-
 
@@ -70,7 +70,7 @@ jobs:
             echo "Linking cached OpenJDK Mobile Zero static libraries..."
             EXTRA_LDFLAGS="OTHER_LDFLAGS=\$(inherited) -L$(pwd)/ThirdParty/OpenJDK/ios-arm64/lib -Wl,-all_load $(ls $(pwd)/ThirdParty/OpenJDK/ios-arm64/lib/*.a | tr '\n' ' ') -lz -liconv -lc++"
           else
-            echo "No cached OpenJDK iOS runtime found yet — building with JS/Bridge fallbacks + bundled host JAR."
+            echo "No cached OpenJDK iOS runtime found yet — run Build OpenJDK iOS Runtime (Cached) once."
           fi
 
           xcodebuild \
