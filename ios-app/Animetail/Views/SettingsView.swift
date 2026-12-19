@@ -31,6 +31,16 @@ struct SettingsView: View {
     @AppStorage("appearanceMode") private var appearanceMode = AppearanceMode.system
     @AppStorage("showNSFWExtensions") private var showNSFW = false
 
+    // Player Engine & mpv Preferences
+    @AppStorage("playerEngine") private var playerEngine = PlayerEngineType.mpv
+    @AppStorage("mpvHwdec") private var mpvHwdec = MPVHardwareDecoding.autoSafe
+    @AppStorage("mpvVideoProfile") private var mpvVideoProfile = MPVVideoProfile.fast
+    @AppStorage("mpvDeband") private var mpvDeband: Bool = false
+    @AppStorage("mpvAudioDelay") private var mpvAudioDelay: Double = 0
+    @AppStorage("mpvSubtitleDelay") private var mpvSubtitleDelay: Double = 0
+    @AppStorage("mpvOverrideAssStyles") private var mpvOverrideAssStyles: Bool = false
+    @AppStorage("mpvCustomConf") private var mpvCustomConf: String = ""
+
     // Player Preferences
     @AppStorage("playerDefaultSpeed") private var defaultSpeed: Double = 1.0
     @AppStorage("playerSkipSeconds") private var skipSeconds: Int = 85
@@ -255,6 +265,58 @@ struct SettingsView: View {
 
     private var playerSettingsPage: some View {
         Form {
+            Section {
+                Picker("Player Engine", selection: $playerEngine) {
+                    ForEach(PlayerEngineType.allCases) { engine in
+                        Text(engine.label).tag(engine)
+                    }
+                }
+                if playerEngine == .mpv {
+                    Picker("Hardware Decoding", selection: $mpvHwdec) {
+                        ForEach(MPVHardwareDecoding.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    Picker("Video Profile", selection: $mpvVideoProfile) {
+                        ForEach(MPVVideoProfile.allCases) { prof in
+                            Text(prof.label).tag(prof)
+                        }
+                    }
+                    Toggle("Debanding Filter", isOn: $mpvDeband)
+                    Stepper(
+                        String(format: "Audio Delay: %+.2fs", mpvAudioDelay),
+                        value: $mpvAudioDelay,
+                        in: -2.0...2.0,
+                        step: 0.05
+                    )
+                    Stepper(
+                        String(format: "Subtitle Delay: %+.2fs", mpvSubtitleDelay),
+                        value: $mpvSubtitleDelay,
+                        in: -5.0...5.0,
+                        step: 0.1
+                    )
+                    Toggle("Override ASS Subtitle Styles", isOn: $mpvOverrideAssStyles)
+                }
+            } header: {
+                Text("mpv Engine (libmpv)")
+            } footer: {
+                Text("Uses native iOS libmpv (MPVKit + MoltenVK/Metal + libass) for MKV, HEVC, AV1, styled .ass subtitles, and custom headers.")
+            }
+
+            if playerEngine == .mpv {
+                Section {
+                    TextEditor(text: $mpvCustomConf)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(minHeight: 90)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("Advanced mpv.conf")
+                } footer: {
+                    Text("One option per line (e.g. deband-iterations=2 or sub-scale=1.1). Lines starting with # are ignored.")
+                }
+            }
+
             Section("Playback & Controls") {
                 Picker("Default Speed", selection: $defaultSpeed) {
                     Text("0.5x").tag(0.5)

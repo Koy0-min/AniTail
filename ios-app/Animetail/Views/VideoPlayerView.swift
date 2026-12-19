@@ -61,6 +61,15 @@ enum SubtitleTextColor: String, CaseIterable, Identifiable {
         case .green: return .green
         }
     }
+
+    var mpvHex: String {
+        switch self {
+        case .white: return "#FFFFFF"
+        case .yellow: return "#FFFF00"
+        case .cyan: return "#00FFFF"
+        case .green: return "#00FF66"
+        }
+    }
 }
 
 /// Playback request passed into `VideoPlayerView`.
@@ -74,13 +83,16 @@ struct PlaybackSession: Identifiable {
     let sourceName: String
 }
 
-/// Full-featured Android Aniyomi / Animetail mpv-style video player:
+/// Full-featured Android Aniyomi / Animetail mpv-powered video player:
+/// - Powered by real `libmpv` (`MPVKit` + MoltenVK/Metal + VideoToolbox + `libass`),
+///   with optional `AVPlayer` fallback in Settings.
 /// - Left/right vertical swipe for Brightness & Volume with live HUD bars
 /// - Horizontal swipe fine-scrubbing with target timestamp & delta preview
 /// - Configurable double-tap ±seek (5/10/15/30s) & long-press 2.0x speed boost
 /// - Skip Intro (+85s configurable), Lock Screen, Speed picker (0.5x–2.0x),
 ///   Aspect modes (Fit / Crop / Stretch), Episode List drawer, Audio & Subtitle
-///   track selector, full in-player Subtitle & Controls customization sheet.
+///   track selector, Audio/Sub delay, Debanding, Hardware Decoding, Stats overlay,
+///   and custom `mpv.conf` support.
 struct VideoPlayerView: View {
     let initialSession: PlaybackSession
 
@@ -89,6 +101,16 @@ struct VideoPlayerView: View {
     @Environment(TrackingStore.self) private var tracking
     @Environment(JVMExtensionHost.self) private var jvmHost
     @Environment(HistoryStore.self) private var history
+
+    // Engine & mpv Preferences
+    @AppStorage("playerEngine") private var playerEngine: PlayerEngineType = .mpv
+    @AppStorage("mpvHwdec") private var mpvHwdec: MPVHardwareDecoding = .autoSafe
+    @AppStorage("mpvVideoProfile") private var mpvVideoProfile: MPVVideoProfile = .fast
+    @AppStorage("mpvDeband") private var mpvDeband: Bool = false
+    @AppStorage("mpvAudioDelay") private var mpvAudioDelay: Double = 0
+    @AppStorage("mpvSubtitleDelay") private var mpvSubtitleDelay: Double = 0
+    @AppStorage("mpvOverrideAssStyles") private var mpvOverrideAssStyles: Bool = false
+    @AppStorage("mpvCustomConf") private var mpvCustomConf: String = ""
 
     // Persisted Aniyomi/Animetail Player Preferences
     @AppStorage("playerDefaultSpeed") private var defaultSpeed: Double = 1.0
@@ -112,15 +134,17 @@ struct VideoPlayerView: View {
     @AppStorage("playerSubtitleBottomPadding") private var subtitleBottomPadding: Double = 28
 
     // Playback state
+    @State private var mpvController = MPVPlayerController()
     @State private var currentEpisode: ExtensionEpisode
     @State private var currentSources: [StreamSource]
     @State private var selectedSourceIndex = 0
-    @State private var player: AVPlayer?
-    @State private var isPlaying = true
+    @State private var avPlayer: AVPlayer?
+    @State private var avIsPlaying = true
     @State private var playbackRate: Float = 1.0
+    @State private var playerVolume: Float = 1.0
     @State private var isSpeedBoosting = false
-    @State private var currentTime: Double = 0
-    @State private var duration: Double = 0
+    @State private var avCurrentTime: Double = 0
+    @State private var avDuration: Double = 0
     @State private var isScrubbing = false
     @State private var showHUD = true
     @State private var isLocked = false
@@ -147,7 +171,7 @@ struct VideoPlayerView: View {
     @State private var gestureOverlayTitle: String?
     @State private var gestureOverlayProgress: Double?
 
-    // Softsub & embedded tracks
+    // AVPlayer fallback softsub & embedded tracks
     @State private var subtitleCues: [SubtitleCue] = []
     @State private var activeSubtitleText: String?
     @State private var subtitlesEnabled = true
@@ -162,6 +186,22 @@ struct VideoPlayerView: View {
         self.initialSession = session
         _currentEpisode = State(initialValue: session.episode)
         _currentSources = State(initialValue: session.sources)
+    }
+
+    private var usingMPV: Bool {
+        playerEngine == .mpv && MPVPlayerController.isLibmpvLinked
+    }
+
+    private var isPlaying: Bool {
+        usingMPV ? mpvController.isPlaying : avIsPlaying
+    }
+
+    private var currentTime: Double {
+        usingMPV ? mpvController.currentTime : avCurrentTime
+    }
+
+    private var duration: Double {
+        usingMPV ? mpvController.duration : avDuration
     }
 
     private var currentEpisodeIndex: Int? {
@@ -183,24 +223,47 @@ struct VideoPlayerView: View {
         return currentSources[selectedSourceIndex]
     }
 
+    private var currentMPVConfig: MPVConfiguration {
+        MPVConfiguration(
+            hwdec: mpvHwdec,
+            profile: mpvVideoProfile,
+            deband: mpvDeband,
+            audioDelay: mpvAudioDelay,
+            subtitleDelay: mpvSubtitleDelay,
+            overrideAssStyles: mpvOverrideAssStyles,
+            subtitleFontSize: max(24, subtitleSize * 2.4),
+            subtitleColorHex: subtitleColor.mpvHex,
+            subtitleBold: subtitleBold,
+            customMpvConf: mpvCustomConf
+        )
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                if let player {
-                    PlayerLayerView(player: player, gravity: aspectMode.gravity)
-                        .ignoresSafeArea()
-                } else if let errorMessage {
+                if let activeError = errorMessage ?? (usingMPV ? mpvController.errorMessage : nil) {
                     ContentUnavailableView {
                         Label("Playback Error", systemImage: "exclamationmark.triangle")
                     } description: {
-                        Text(errorMessage)
+                        Text(activeError)
                     } actions: {
                         Button("Close") { dismiss() }
                             .buttonStyle(.borderedProminent)
                     }
                     .preferredColorScheme(.dark)
+                } else if usingMPV {
+                    MPVMetalLayerView(controller: mpvController)
+                        .ignoresSafeArea()
+                    if mpvController.isBuffering {
+                        ProgressView()
+                            .tint(.white)
+                            .scaleEffect(1.2)
+                    }
+                } else if let avPlayer {
+                    PlayerLayerView(player: avPlayer, gravity: aspectMode.gravity)
+                        .ignoresSafeArea()
                 } else {
                     ProgressView("Loading stream…")
                         .tint(.white)
@@ -210,8 +273,8 @@ struct VideoPlayerView: View {
                 // Gesture surface: double-tap ±seek, single-tap HUD, swipe brightness/volume/seek, long-press 2x
                 gestureOverlay(size: geo.size)
 
-                // Softsub overlay with full user styling
-                if subtitlesEnabled, let activeSubtitleText, !activeSubtitleText.isEmpty {
+                // AVPlayer softsub overlay (mpv renders libass subtitles natively on GPU)
+                if !usingMPV, subtitlesEnabled, let activeSubtitleText, !activeSubtitleText.isEmpty {
                     VStack {
                         Spacer()
                         Text(activeSubtitleText)
@@ -309,6 +372,22 @@ struct VideoPlayerView: View {
             episodeDrawerSheet
                 .presentationDetents([.medium, .large])
         }
+        .onChange(of: mpvController.currentTime) { _, secs in
+            guard usingMPV, mpvController.duration > 0 else { return }
+            if !hasMarkedWatched && secs / mpvController.duration >= 0.85 {
+                hasMarkedWatched = true
+                markEpisodeWatched()
+            }
+        }
+        .onChange(of: mpvAudioDelay) { _, val in
+            if usingMPV { mpvController.setAudioDelay(val) }
+        }
+        .onChange(of: mpvSubtitleDelay) { _, val in
+            if usingMPV { mpvController.setSubtitleDelay(val) }
+        }
+        .onChange(of: aspectMode) { _, mode in
+            if usingMPV { mpvController.setAspectMode(mode) }
+        }
         .task {
             playbackRate = Float(defaultSpeed)
             UIApplication.shared.isIdleTimerDisabled = keepScreenOn
@@ -354,15 +433,15 @@ struct VideoPlayerView: View {
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.35)
                     .onEnded { _ in
-                        guard longPressBoost, let player, isPlaying else { return }
+                        guard longPressBoost, isPlaying else { return }
                         isSpeedBoosting = true
-                        player.rate = 2.0
+                        applyPlaybackSpeed(2.0)
                     }
                     .sequenced(before: DragGesture(minimumDistance: 0))
                     .onEnded { _ in
                         if isSpeedBoosting {
                             isSpeedBoosting = false
-                            if isPlaying { player?.rate = playbackRate }
+                            if isPlaying { applyPlaybackSpeed(playbackRate) }
                         }
                     }
             )
@@ -396,7 +475,7 @@ struct VideoPlayerView: View {
                 if value.startLocation.x < size.width * 0.5 {
                     activeDrag = .brightness(startValue: Double(UIScreen.main.brightness))
                 } else {
-                    activeDrag = .volume(startValue: player?.volume ?? 1.0)
+                    activeDrag = .volume(startValue: playerVolume)
                 }
             }
         }
@@ -413,7 +492,12 @@ struct VideoPlayerView: View {
         case .volume(let start):
             let delta = Float(-dy / max(size.height * 0.6, 180))
             let next = min(max(start + delta, 0.0), 1.0)
-            player?.volume = next
+            playerVolume = next
+            if usingMPV {
+                mpvController.setVolume(next)
+            } else {
+                avPlayer?.volume = next
+            }
             gestureOverlayIcon = next == 0 ? "speaker.slash.fill" : (next < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.3.fill")
             gestureOverlayTitle = "Volume \(Int(next * 100))%"
             gestureOverlayProgress = Double(next)
@@ -435,8 +519,7 @@ struct VideoPlayerView: View {
         if case .seek(let startTime) = activeDrag, duration > 0 {
             let secondsDelta = Double(value.translation.width / max(size.width, 300)) * min(max(duration * 0.25, 60), 180)
             let target = min(max(startTime + secondsDelta, 0), duration)
-            currentTime = target
-            player?.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+            seekAbsolute(to: target)
         }
         activeDrag = .none
         gestureOverlayIcon = nil
@@ -486,7 +569,7 @@ struct VideoPlayerView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text("Ep \(currentEpisode.displayNumber)\(currentEpisode.title.map { " · \($0)" } ?? "") · \(initialSession.sourceName)")
+                    Text("Ep \(currentEpisode.displayNumber)\(currentEpisode.title.map { " · \($0)" } ?? "") · \(usingMPV ? "mpv" : "AVPlayer")")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.8))
                         .lineLimit(1)
@@ -506,7 +589,6 @@ struct VideoPlayerView: View {
                     .accessibilityLabel("Episodes")
                 }
 
-                // Quality / Server switcher
                 if currentSources.count > 1 {
                     Menu {
                         ForEach(Array(currentSources.enumerated()), id: \.offset) { idx, src in
@@ -533,59 +615,7 @@ struct VideoPlayerView: View {
                 }
 
                 // Tracks (Audio & Subtitles)
-                Menu {
-                    Section("Subtitles") {
-                        Button {
-                            subtitlesEnabled.toggle()
-                        } label: {
-                            Label(
-                                subtitlesEnabled ? "Hide External Subtitles" : "Show External Subtitles",
-                                systemImage: subtitlesEnabled ? "captions.bubble.fill" : "captions.bubble"
-                            )
-                        }
-
-                        if !embeddedSubTrackNames.isEmpty {
-                            Button {
-                                selectEmbeddedSubtitle(index: nil)
-                            } label: {
-                                HStack {
-                                    Text("Embedded: Off")
-                                    if selectedEmbeddedSubIndex == nil { Image(systemName: "checkmark") }
-                                }
-                            }
-                            ForEach(Array(embeddedSubTrackNames.enumerated()), id: \.offset) { idx, name in
-                                Button {
-                                    selectEmbeddedSubtitle(index: idx)
-                                } label: {
-                                    HStack {
-                                        Text(name)
-                                        if selectedEmbeddedSubIndex == idx { Image(systemName: "checkmark") }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if !audioTrackNames.isEmpty {
-                        Section("Audio Track") {
-                            ForEach(Array(audioTrackNames.enumerated()), id: \.offset) { idx, name in
-                                Button {
-                                    selectAudioTrack(index: idx)
-                                } label: {
-                                    HStack {
-                                        Text(name)
-                                        if selectedAudioTrackIndex == idx { Image(systemName: "checkmark") }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemName: subtitlesEnabled ? "captions.bubble.fill" : "captions.bubble")
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(.black.opacity(0.45), in: Circle())
-                }
+                tracksMenu
 
                 // Player Settings Gear
                 Button {
@@ -685,8 +715,7 @@ struct VideoPlayerView: View {
                         value: Binding(
                             get: { currentTime },
                             set: { newValue in
-                                currentTime = newValue
-                                player?.seek(to: CMTime(seconds: newValue, preferredTimescale: 600))
+                                seekAbsolute(to: newValue)
                             }
                         ),
                         in: 0...max(duration, 1),
@@ -709,7 +738,7 @@ struct VideoPlayerView: View {
                 }
 
                 // Bottom quick-action pills (Aniyomi / mpv style)
-                HStack(spacing: 16) {
+                HStack(spacing: 14) {
                     Button {
                         isLocked = true
                     } label: {
@@ -722,7 +751,7 @@ struct VideoPlayerView: View {
                         ForEach(rates, id: \.self) { rate in
                             Button {
                                 playbackRate = rate
-                                if isPlaying { player?.rate = rate }
+                                if isPlaying { applyPlaybackSpeed(rate) }
                             } label: {
                                 HStack {
                                     Text(String(format: "%.2gx", rate))
@@ -745,6 +774,16 @@ struct VideoPlayerView: View {
                         Label(aspectMode.label, systemImage: aspectMode.systemImage)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
+                    }
+
+                    if usingMPV {
+                        Button {
+                            mpvController.toggleStatsOverlay()
+                        } label: {
+                            Label("Stats", systemImage: "chart.bar.xaxis")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                        }
                     }
 
                     Spacer()
@@ -772,11 +811,128 @@ struct VideoPlayerView: View {
         }
     }
 
-    // MARK: - In-Player Settings Sheet (Aniyomi / Animetail style)
+    private var tracksMenu: some View {
+        Menu {
+            if usingMPV {
+                Section("Subtitles (libass)") {
+                    Button {
+                        mpvController.selectSubtitleTrack(nil)
+                    } label: {
+                        HStack {
+                            Text("Off")
+                            if mpvController.selectedSubtitleTrackId == 0 { Image(systemName: "checkmark") }
+                        }
+                    }
+                    ForEach(mpvController.subtitleTracks) { track in
+                        Button {
+                            mpvController.selectSubtitleTrack(track.id)
+                        } label: {
+                            HStack {
+                                Text(track.title)
+                                if mpvController.selectedSubtitleTrackId == track.id { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                }
+                if !mpvController.audioTracks.isEmpty {
+                    Section("Audio Tracks") {
+                        ForEach(mpvController.audioTracks) { track in
+                            Button {
+                                mpvController.selectAudioTrack(track.id)
+                            } label: {
+                                HStack {
+                                    Text(track.title)
+                                    if mpvController.selectedAudioTrackId == track.id { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Section("Subtitles") {
+                    Button {
+                        subtitlesEnabled.toggle()
+                    } label: {
+                        Label(
+                            subtitlesEnabled ? "Hide External Subtitles" : "Show External Subtitles",
+                            systemImage: subtitlesEnabled ? "captions.bubble.fill" : "captions.bubble"
+                        )
+                    }
+
+                    if !embeddedSubTrackNames.isEmpty {
+                        Button {
+                            selectEmbeddedSubtitle(index: nil)
+                        } label: {
+                            HStack {
+                                Text("Embedded: Off")
+                                if selectedEmbeddedSubIndex == nil { Image(systemName: "checkmark") }
+                            }
+                        }
+                        ForEach(Array(embeddedSubTrackNames.enumerated()), id: \.offset) { idx, name in
+                            Button {
+                                selectEmbeddedSubtitle(index: idx)
+                            } label: {
+                                HStack {
+                                    Text(name)
+                                    if selectedEmbeddedSubIndex == idx { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !audioTrackNames.isEmpty {
+                    Section("Audio Track") {
+                        ForEach(Array(audioTrackNames.enumerated()), id: \.offset) { idx, name in
+                            Button {
+                                selectAudioTrack(index: idx)
+                            } label: {
+                                HStack {
+                                    Text(name)
+                                    if selectedAudioTrackIndex == idx { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "captions.bubble.fill")
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(.black.opacity(0.45), in: Circle())
+        }
+    }
+
+    // MARK: - In-Player Settings Sheet (Aniyomi / Animetail mpv style)
 
     private var playerSettingsSheet: some View {
         NavigationStack {
             Form {
+                if usingMPV {
+                    Section("mpv Decoder & Sync") {
+                        Picker("Hardware Decoding", selection: $mpvHwdec) {
+                            ForEach(MPVHardwareDecoding.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        Toggle("Debanding Filter", isOn: $mpvDeband)
+                        Stepper(
+                            String(format: "Audio Delay: %+.2fs", mpvAudioDelay),
+                            value: $mpvAudioDelay,
+                            in: -2.0...2.0,
+                            step: 0.05
+                        )
+                        Stepper(
+                            String(format: "Subtitle Delay: %+.2fs", mpvSubtitleDelay),
+                            value: $mpvSubtitleDelay,
+                            in: -5.0...5.0,
+                            step: 0.1
+                        )
+                        Toggle("Override ASS Subtitle Styles", isOn: $mpvOverrideAssStyles)
+                    }
+                }
+
                 Section("Playback & Controls") {
                     Picker("Aspect Ratio", selection: $aspectMode) {
                         ForEach(PlayerAspectMode.allCases) { mode in
@@ -804,8 +960,6 @@ struct VideoPlayerView: View {
                 }
 
                 Section("Subtitle Appearance") {
-                    Toggle("Enable Subtitles", isOn: $subtitlesEnabled)
-
                     VStack(alignment: .leading) {
                         Text("Font Size: \(Int(subtitleSize)) pt")
                         Slider(value: $subtitleSize, in: 12...36, step: 1)
@@ -819,18 +973,18 @@ struct VideoPlayerView: View {
                     }
 
                     Toggle("Bold Text", isOn: $subtitleBold)
-                    Toggle("Drop Shadow", isOn: $subtitleShadow)
-
-                    VStack(alignment: .leading) {
-                        Text("Background Opacity: \(Int(subtitleBgOpacity * 100))%")
-                        Slider(value: $subtitleBgOpacity, in: 0...0.9, step: 0.05)
-                            .tint(Theme.brand)
-                    }
-
-                    VStack(alignment: .leading) {
-                        Text("Bottom Position: \(Int(subtitleBottomPadding)) pt")
-                        Slider(value: $subtitleBottomPadding, in: 10...100, step: 4)
-                            .tint(Theme.brand)
+                    if !usingMPV {
+                        Toggle("Drop Shadow", isOn: $subtitleShadow)
+                        VStack(alignment: .leading) {
+                            Text("Background Opacity: \(Int(subtitleBgOpacity * 100))%")
+                            Slider(value: $subtitleBgOpacity, in: 0...0.9, step: 0.05)
+                                .tint(Theme.brand)
+                        }
+                        VStack(alignment: .leading) {
+                            Text("Bottom Position: \(Int(subtitleBottomPadding)) pt")
+                            Slider(value: $subtitleBottomPadding, in: 10...100, step: 4)
+                                .tint(Theme.brand)
+                        }
                     }
                 }
             }
@@ -897,33 +1051,53 @@ struct VideoPlayerView: View {
 
     @MainActor
     private func loadActiveSource() async {
-        tearDownPlayer()
         guard let source = activeSource else {
             errorMessage = "No playable video stream was returned for this episode."
             return
         }
 
+        let savedPos = history.savedPosition(
+            animeId: initialSession.anime.id,
+            episodeHref: currentEpisode.href
+        )
+
+        if usingMPV {
+            mpvController.onEndReached = {
+                if autoNext && hasNextEpisode {
+                    Task { await switchEpisode(offset: 1) }
+                }
+            }
+            mpvController.load(
+                url: source.url,
+                headers: source.headers,
+                subtitleURL: source.subtitleURL,
+                config: currentMPVConfig,
+                startPosition: savedPos
+            )
+            mpvController.setSpeed(playbackRate)
+            mpvController.setAspectMode(aspectMode)
+            return
+        }
+
+        // AVPlayer fallback path
+        tearDownAVPlayer()
         let options: [String: Any] = source.headers.isEmpty
             ? [:]
             : ["AVURLAssetHTTPHeaderFieldsKey": source.headers]
         let asset = AVURLAsset(url: source.url, options: options)
         let item = AVPlayerItem(asset: asset)
         let newPlayer = AVPlayer(playerItem: item)
-        self.player = newPlayer
+        self.avPlayer = newPlayer
 
-        if let saved = history.savedPosition(animeId: initialSession.anime.id, episodeHref: currentEpisode.href),
-           saved > 10 {
-            await newPlayer.seek(to: CMTime(seconds: saved, preferredTimescale: 600))
+        if let savedPos, savedPos > 10 {
+            await newPlayer.seek(to: CMTime(seconds: savedPos, preferredTimescale: 600))
         }
 
         newPlayer.play()
         newPlayer.rate = playbackRate
-        isPlaying = true
+        avIsPlaying = true
 
-        // Load embedded audio & subtitle tracks asynchronously
-        Task {
-            await inspectMediaTracks(for: asset, item: item)
-        }
+        Task { await inspectMediaTracks(for: asset, item: item) }
 
         if let subURL = source.subtitleURL {
             Task {
@@ -940,9 +1114,9 @@ struct VideoPlayerView: View {
         timeObserverToken = newPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
             let secs = time.seconds
             guard secs.isFinite else { return }
-            if !isScrubbing { currentTime = secs }
+            if !isScrubbing { avCurrentTime = secs }
             if let dur = newPlayer.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
-                duration = dur
+                avDuration = dur
                 if !hasMarkedWatched && secs / dur >= 0.85 {
                     hasMarkedWatched = true
                     markEpisodeWatched()
@@ -974,7 +1148,7 @@ struct VideoPlayerView: View {
     }
 
     private func selectAudioTrack(index: Int) {
-        guard let item = player?.currentItem else { return }
+        guard let item = avPlayer?.currentItem else { return }
         Task {
             if let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
                group.options.indices.contains(index) {
@@ -987,7 +1161,7 @@ struct VideoPlayerView: View {
     }
 
     private func selectEmbeddedSubtitle(index: Int?) {
-        guard let item = player?.currentItem else { return }
+        guard let item = avPlayer?.currentItem else { return }
         Task {
             if let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) {
                 await MainActor.run {
@@ -1004,23 +1178,45 @@ struct VideoPlayerView: View {
     }
 
     private func togglePlayPause() {
-        guard let player else { return }
-        if isPlaying {
-            player.pause()
-            isPlaying = false
-        } else {
-            player.play()
-            player.rate = playbackRate
-            isPlaying = true
+        if usingMPV {
+            mpvController.togglePlayPause()
+        } else if let avPlayer {
+            if avIsPlaying {
+                avPlayer.pause()
+                avIsPlaying = false
+            } else {
+                avPlayer.play()
+                avPlayer.rate = playbackRate
+                avIsPlaying = true
+            }
         }
         scheduleHUDHide()
     }
 
+    private func applyPlaybackSpeed(_ rate: Float) {
+        if usingMPV {
+            mpvController.setSpeed(rate)
+        } else {
+            avPlayer?.rate = rate
+        }
+    }
+
+    private func seekAbsolute(to seconds: Double) {
+        let clamped = max(0, min(seconds, duration > 0 ? duration : seconds))
+        if usingMPV {
+            mpvController.seek(to: clamped)
+        } else {
+            avCurrentTime = clamped
+            avPlayer?.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))
+        }
+    }
+
     private func seek(by seconds: Double, label: String) {
-        guard let player else { return }
-        let target = max(0, min(currentTime + seconds, duration > 0 ? duration : currentTime + seconds))
-        currentTime = target
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        if usingMPV {
+            mpvController.seek(by: seconds)
+        } else {
+            seekAbsolute(to: currentTime + seconds)
+        }
         withAnimation(.easeInOut(duration: 0.15)) { seekFeedback = label }
         Task {
             try? await Task.sleep(for: .milliseconds(700))
@@ -1104,14 +1300,19 @@ struct VideoPlayerView: View {
         )
     }
 
-    private func tearDownPlayer() {
-        hideHUDTask?.cancel()
-        if let token = timeObserverToken, let player {
-            player.removeTimeObserver(token)
+    private func tearDownAVPlayer() {
+        if let token = timeObserverToken, let avPlayer {
+            avPlayer.removeTimeObserver(token)
             timeObserverToken = nil
         }
-        player?.pause()
-        player = nil
+        avPlayer?.pause()
+        avPlayer = nil
+    }
+
+    private func tearDownPlayer() {
+        hideHUDTask?.cancel()
+        tearDownAVPlayer()
+        mpvController.shutdown()
     }
 
     private func formatTime(_ seconds: Double) -> String {
