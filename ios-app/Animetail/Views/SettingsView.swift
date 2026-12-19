@@ -399,20 +399,26 @@ struct SettingsView: View {
     }
 
     private func startAniListSignIn() {
-        guard let url = AniListTracker.authorizeURL() else { return }
+        let url = tracking.authenticationURL
         isSigningIn = true
-        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: AniListTracker.redirectScheme) { callbackURL, error in
+        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: AniListTracker.callbackScheme) { callbackURL, error in
             isSigningIn = false
             authSession = nil
             if let error {
                 presentAlert(title: "AniList Sign-In Failed", message: error.localizedDescription)
                 return
             }
-            guard let callbackURL, let token = AniListTracker.extractToken(from: callbackURL) else {
-                presentAlert(title: "AniList Sign-In Failed", message: "No access token returned.")
+            guard let callbackURL else {
+                presentAlert(title: "AniList Sign-In Failed", message: "No callback URL returned.")
                 return
             }
-            Task { await tracking.completeSignIn(token: token) }
+            Task {
+                do {
+                    try await tracking.completeSignIn(callbackURL: callbackURL)
+                } catch {
+                    presentAlert(title: "AniList Sign-In Failed", message: error.localizedDescription)
+                }
+            }
         }
         session.presentationContextProvider = AuthPresentationShim.shared
         session.prefersEphemeralWebBrowserSession = false
@@ -421,31 +427,34 @@ struct SettingsView: View {
     }
 
     private func startMALSignIn() {
-        let verifier = MyAnimeListTracker.generateCodeVerifier()
-        guard let url = MyAnimeListTracker.authorizeURL(codeVerifier: verifier) else { return }
         isSigningInMAL = true
-        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: MyAnimeListTracker.redirectScheme) { callbackURL, error in
-            isSigningInMAL = false
-            authSession = nil
-            if let error {
-                presentAlert(title: "MAL Sign-In Failed", message: error.localizedDescription)
-                return
-            }
-            guard let callbackURL, let code = MyAnimeListTracker.extractCode(from: callbackURL) else {
-                presentAlert(title: "MAL Sign-In Failed", message: "No authorization code returned.")
-                return
-            }
-            Task {
-                do {
-                    try await tracking.completeMALSignIn(code: code, codeVerifier: verifier)
-                } catch {
-                    presentAlert(title: "MAL Sign-In Failed", message: error.localizedDescription)
+        Task {
+            let url = await tracking.malAuthenticationURL()
+            await MainActor.run {
+                let session = ASWebAuthenticationSession(url: url, callbackURLScheme: MyAnimeListTracker.callbackScheme) { callbackURL, error in
+                    isSigningInMAL = false
+                    authSession = nil
+                    if let error {
+                        presentAlert(title: "MAL Sign-In Failed", message: error.localizedDescription)
+                        return
+                    }
+                    guard let callbackURL else {
+                        presentAlert(title: "MAL Sign-In Failed", message: "No callback URL returned.")
+                        return
+                    }
+                    Task {
+                        do {
+                            try await tracking.completeMALSignIn(callbackURL: callbackURL)
+                        } catch {
+                            presentAlert(title: "MAL Sign-In Failed", message: error.localizedDescription)
+                        }
+                    }
                 }
+                session.presentationContextProvider = AuthPresentationShim.shared
+                authSession = session
+                session.start()
             }
         }
-        session.presentationContextProvider = AuthPresentationShim.shared
-        authSession = session
-        session.start()
     }
 
     private func importFromAniList() {

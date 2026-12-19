@@ -455,7 +455,7 @@ struct VideoPlayerView: View {
         let newPlayer = AVPlayer(playerItem: item)
         self.player = newPlayer
 
-        if let saved = history.resumePosition(animeId: initialSession.anime.id, episodeNumber: currentEpisode.number),
+        if let saved = history.savedPosition(animeId: initialSession.anime.id, episodeHref: currentEpisode.href),
            saved > 10 {
             await newPlayer.seek(to: CMTime(seconds: saved, preferredTimescale: 600))
         }
@@ -491,7 +491,7 @@ struct VideoPlayerView: View {
                 }
             }
             if subtitlesEnabled && !subtitleCues.isEmpty {
-                activeSubtitleText = SubtitleParser.activeText(at: secs, in: subtitleCues)
+                activeSubtitleText = SubtitleParser.activeText(in: subtitleCues, at: secs)
             } else {
                 activeSubtitleText = nil
             }
@@ -578,9 +578,14 @@ struct VideoPlayerView: View {
 
     private func markEpisodeWatched() {
         let epInt = max(1, currentEpisode.integerNumber)
-        library.setProgress(for: initialSession.anime, progress: epInt)
-        Task {
-            await tracking.syncProgress(animeId: initialSession.anime.id, progress: epInt)
+        if !library.isInLibrary(initialSession.anime.id) {
+            library.add(initialSession.anime, status: .watching)
+        }
+        library.setEpisodesWatched(initialSession.anime.id, epInt)
+        if let updated = library.entry(for: initialSession.anime.id) {
+            Task {
+                await tracking.sync(updated)
+            }
         }
     }
 
@@ -588,7 +593,7 @@ struct VideoPlayerView: View {
         guard currentTime > 3 else { return }
         history.record(
             anime: initialSession.anime,
-            episodeNumber: currentEpisode.number,
+            episode: currentEpisode,
             positionSeconds: currentTime,
             durationSeconds: duration
         )
