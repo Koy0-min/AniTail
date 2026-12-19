@@ -1,0 +1,65 @@
+name: Build iOS App
+
+on:
+  push:
+    paths:
+      - "ios-app/**"
+      - ".github/workflows/ios-build.yml"
+  pull_request:
+    paths:
+      - "ios-app/**"
+      - ".github/workflows/ios-build.yml"
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available | head -n 20
+
+      - name: Build for iOS Simulator (compile check)
+        working-directory: ios-app
+        run: |
+          xcodebuild \
+            -project Animetail.xcodeproj \
+            -scheme Animetail \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Build unsigned Release .ipa
+        working-directory: ios-app
+        run: |
+          xcodebuild \
+            -project Animetail.xcodeproj \
+            -scheme Animetail \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+          mkdir -p build/ipa/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Animetail.app build/ipa/Payload/
+          cd build/ipa
+          zip -qry AniTail-iOS-unsigned.ipa Payload
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AniTail-iOS-unsigned-ipa
+          path: ios-app/build/ipa/AniTail-iOS-unsigned.ipa
+          retention-days: 14
