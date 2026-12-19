@@ -30,6 +30,7 @@ struct SettingsView: View {
 
     @AppStorage("appearanceMode") private var appearanceMode = AppearanceMode.system
     @AppStorage("showNSFWExtensions") private var showNSFW = false
+    @AppStorage(MoreKeys.navStyle) private var navStyle = NavStyle.moveHistoryToMore
 
     // Player Engine & mpv Preferences
     @AppStorage("playerEngine") private var playerEngine = PlayerEngineType.mpv
@@ -87,113 +88,19 @@ struct SettingsView: View {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.0"
     }
 
+    enum Page { case data, player, about }
+
+    /// When set, shows that sub-page directly (More → Player settings / Data / About).
+    var page: Page? = nil
+
     var body: some View {
-        NavigationStack {
-            List {
-                // Header banner (Android Aniyomi/Animetail More tab style)
-                Section {
-                    HStack(spacing: 14) {
-                        Image(systemName: "play.square.stack.fill")
-                            .font(.system(size: 36))
-                            .foregroundStyle(Theme.brand)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("AniTail")
-                                .font(.title3.bold())
-                            Text("v\(appVersion) · \(jvmHost.statusMessage)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-
-                // Quick shortcuts matching Android More screen
-                Section {
-                    NavigationLink {
-                        ExtensionsView()
-                    } label: {
-                        HStack {
-                            Label("Extensions & Repos", systemImage: "puzzlepiece.extension.fill")
-                            Spacer()
-                            Text("\(jvmHost.installedExtensions.count) JAR")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    NavigationLink {
-                        DownloadsView()
-                    } label: {
-                        HStack {
-                            Label("Downloads", systemImage: "arrow.down.circle.fill")
-                            Spacer()
-                            Text("\(downloads.items.count)")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    NavigationLink {
-                        HistoryView()
-                    } label: {
-                        HStack {
-                            Label("Watch History", systemImage: "clock.arrow.circlepath")
-                            Spacer()
-                            Text("\(history.items.count)")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                // Settings Categories (Android Aniyomi / Animetail structure)
-                Section("Settings") {
-                    NavigationLink {
-                        appearanceSettingsPage
-                    } label: {
-                        Label("Appearance", systemImage: "paintbrush.fill")
-                    }
-
-                    NavigationLink {
-                        playerSettingsPage
-                    } label: {
-                        Label("Player", systemImage: "play.rectangle.fill")
-                    }
-
-                    NavigationLink {
-                        readerSettingsPage
-                    } label: {
-                        Label("Reader", systemImage: "book.pages.fill")
-                    }
-
-                    NavigationLink {
-                        trackingSettingsPage
-                    } label: {
-                        HStack {
-                            Label("Tracking", systemImage: "arrow.triangle.2.circlepath.circle.fill")
-                            Spacer()
-                            if tracking.isSignedIn || tracking.isMALSignedIn {
-                                Text("Connected")
-                                    .font(.caption)
-                                    .foregroundStyle(.green)
-                            }
-                        }
-                    }
-
-                    NavigationLink {
-                        dataSettingsPage
-                    } label: {
-                        Label("Data & Backup", systemImage: "externaldrive.fill")
-                    }
-
-                    NavigationLink {
-                        aboutSettingsPage
-                    } label: {
-                        Label("About", systemImage: "info.circle.fill")
-                    }
-                }
+        Group {
+            switch page {
+            case .data: dataSettingsPage
+            case .player: playerSettingsPage
+            case .about: aboutSettingsPage
+            case nil: mainSettingsList
             }
-            .navigationTitle("More")
         }
         .alert(alertTitle, isPresented: $showAlert) {
             Button("OK", role: .cancel) { }
@@ -241,6 +148,39 @@ struct SettingsView: View {
         }
     }
 
+
+    /// Port of Android `SettingsMainScreen` (same order and summaries).
+    private var mainSettingsList: some View {
+        List {
+            NavigationLink { appearanceSettingsPage } label: {
+                MoreRow(title: "Appearance", subtitle: "Theme, date & time format", icon: "paintpalette")
+            }
+            NavigationLink { readerSettingsPage } label: {
+                MoreRow(title: "Reader", subtitle: "Reading mode, display, navigation", icon: "book.pages")
+            }
+            NavigationLink { playerSettingsPage } label: {
+                MoreRow(title: "Player", subtitle: "Internal player, gestures, decoders, subtitles", icon: "play.rectangle")
+            }
+            NavigationLink { trackingSettingsPage } label: {
+                MoreRow(
+                    title: "Tracking",
+                    subtitle: tracking.isSignedIn || tracking.isMALSignedIn ? "Connected" : "One-way progress sync, enhanced sync",
+                    icon: "arrow.triangle.2.circlepath"
+                )
+            }
+            NavigationLink { ExtensionsView() } label: {
+                MoreRow(title: "Browse", subtitle: "Sources, extensions, global search", icon: "safari")
+            }
+            NavigationLink { dataSettingsPage } label: {
+                MoreRow(title: "Data and storage", subtitle: "Manual & automatic backups, storage space", icon: "externaldrive")
+            }
+            NavigationLink { aboutSettingsPage } label: {
+                MoreRow(title: "About", icon: "info.circle")
+            }
+        }
+        .navigationTitle("Settings")
+    }
+
     // MARK: - Sub-pages
 
     private var appearanceSettingsPage: some View {
@@ -253,6 +193,12 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+            }
+
+            Section("Navigation") {
+                Picker("Bottom navigation", selection: $navStyle) {
+                    ForEach(NavStyle.allCases) { Text($0.label).tag($0) }
+                }
             }
 
             Section("Browse") {

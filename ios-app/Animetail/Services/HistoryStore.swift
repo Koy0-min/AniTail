@@ -78,6 +78,8 @@ final class HistoryStore {
         positionSeconds: Double,
         durationSeconds: Double
     ) {
+        // Android "Incognito mode": pauses history.
+        if UserDefaults.standard.bool(forKey: MoreKeys.incognito) { return }
         let entry = WatchHistoryItem(
             animeId: anime.id,
             animeTitle: anime.title,

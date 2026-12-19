@@ -1278,6 +1278,8 @@ struct VideoPlayerView: View {
     }
 
     private func markEpisodeWatched() {
+        // Network streams use a non-catalog id (<= 0); never add them to the library.
+        guard initialSession.anime.id > 0 else { return }
         let epInt = max(1, currentEpisode.integerNumber)
         if !library.isInLibrary(initialSession.anime.id) {
             library.add(initialSession.anime, status: .watching)
@@ -1291,7 +1293,7 @@ struct VideoPlayerView: View {
     }
 
     private func saveWatchProgress() {
-        guard currentTime > 3 else { return }
+        guard currentTime > 3, initialSession.anime.id > 0 else { return }
         history.record(
             anime: initialSession.anime,
             episode: currentEpisode,

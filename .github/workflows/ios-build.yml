@@ -14,7 +14,7 @@ on:
 jobs:
   build-ios:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 90
 
     steps:
       - name: Checkout repository
@@ -36,14 +36,123 @@ jobs:
           fi
           ls -lh build/libs/anitail-extension-host.jar
 
-      - name: Restore cached OpenJDK iOS runtime (if built)
+      - name: Restore or cache OpenJDK iOS arm64 Zero runtime
         id: cache-jdk
-        uses: actions/cache/restore@v4
+        uses: actions/cache@v4
         with:
           path: ios-app/ThirdParty/OpenJDK
-          key: openjdk-mobile-ios-arm64-zero-master-v2
+          key: openjdk-mobile-ios-arm64-zero-v3
           restore-keys: |
-            openjdk-mobile-ios-arm64-zero-
+            openjdk-mobile-ios-arm64-zero-v3
+
+      - name: Install OpenJDK build dependencies (on cache miss)
+        if: steps.cache-jdk.outputs.cache-hit != 'true'
+        run: |
+          brew install autoconf automake libtool pkg-config
+
+      - name: Cross-compile libffi for iOS arm64 (on cache miss)
+        if: steps.cache-jdk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          IPHONEOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          LIBFFI_SRC="$RUNNER_TEMP/libffi-src"
+          LIBFFI_PREFIX="$RUNNER_TEMP/libffi-ios-arm64"
+
+          git clone --depth 1 --branch v3.4.6 https://github.com/libffi/libffi.git "$LIBFFI_SRC"
+          cd "$LIBFFI_SRC"
+          ./autogen.sh
+
+          CC="$(xcrun --sdk iphoneos -f clang)" \
+          CFLAGS="-arch arm64 -mios-version-min=17.0 -isysroot $IPHONEOS_SDK" \
+          LDFLAGS="-arch arm64 -mios-version-min=17.0 -isysroot $IPHONEOS_SDK" \
+          ./configure \
+            --host=aarch64-apple-darwin \
+            --prefix="$LIBFFI_PREFIX" \
+            --disable-shared \
+            --enable-static \
+            --disable-docs
+
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          ls -lh "$LIBFFI_PREFIX/lib/libffi.a"
+
+      - name: Build OpenJDK Mobile Zero for iOS arm64 (on cache miss)
+        if: steps.cache-jdk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          WORK_DIR="$RUNNER_TEMP/openjdk-mobile"
+          LIBFFI_PREFIX="$RUNNER_TEMP/libffi-ios-arm64"
+          IPHONEOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          MACOS_SDK=$(xcrun --sdk macosx --show-sdk-path)
+
+          git clone --depth 1 --branch master https://github.com/openjdk/mobile.git "$WORK_DIR"
+          cd "$WORK_DIR"
+
+          # Detect required Boot JDK (N or N-1) from openjdk/mobile version-numbers.conf
+          FEATURE_VER=$(grep '^DEFAULT_VERSION_FEATURE=' make/conf/version-numbers.conf | cut -d= -f2 | tr -d '[:space:]')
+          BOOT_PREV=$((FEATURE_VER - 1))
+          echo "openjdk/mobile feature version: $FEATURE_VER (requires Boot JDK $BOOT_PREV or $FEATURE_VER)"
+
+          BOOT_JDK=""
+          for ver in "$FEATURE_VER" "$BOOT_PREV"; do
+            if candidate=$(/usr/libexec/java_home -v "$ver" 2>/dev/null); then
+              BOOT_JDK="$candidate"
+              break
+            fi
+          done
+          if [ -z "$BOOT_JDK" ]; then
+            brew install "openjdk@${BOOT_PREV}" || brew install openjdk
+            if [ -d "$(brew --prefix "openjdk@${BOOT_PREV}" 2>/dev/null)/libexec/openjdk.jdk/Contents/Home" ]; then
+              BOOT_JDK="$(brew --prefix "openjdk@${BOOT_PREV}")/libexec/openjdk.jdk/Contents/Home"
+            else
+              BOOT_JDK="$(brew --prefix openjdk)/libexec/openjdk.jdk/Contents/Home"
+            fi
+          fi
+          echo "Using Boot JDK: $BOOT_JDK"
+          "$BOOT_JDK/bin/java" -version
+
+          # Strip MAP_JIT so sideloaded iOS builds without JIT entitlement run cleanly in -Xint mode
+          grep -rl "MAP_JIT" src/hotspot/os/bsd/ | xargs -r sed -i '' 's/| MAP_JIT//g; s/MAP_JIT |//g; s/MAP_JIT/0/g' || true
+
+          sh configure \
+            --disable-warnings-as-errors \
+            --openjdk-target=aarch64-macos-ios \
+            --with-jvm-variants=zero \
+            --with-boot-jdk="$BOOT_JDK" \
+            --with-sysroot="$IPHONEOS_SDK" \
+            --with-libffi-include="$LIBFFI_PREFIX/include" \
+            --with-libffi-lib="$LIBFFI_PREFIX/lib" \
+            --with-cups-include="$MACOS_SDK/usr/include"
+
+          make JOBS="$(sysctl -n hw.ncpu)" CONF=ios-aarch64-zero-release static-libs-image
+          make JOBS="$(sysctl -n hw.ncpu)" CONF=ios-aarch64-zero-release jdk-image || true
+
+          OUT_DIR="$GITHUB_WORKSPACE/ios-app/ThirdParty/OpenJDK"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR/ios-arm64/lib" "$OUT_DIR/java_bundle"
+
+          STATIC_LIBS_DIR="build/ios-aarch64-zero-release/images/static-libs"
+          find "$STATIC_LIBS_DIR" -name "*.a" -exec cp {} "$OUT_DIR/ios-arm64/lib/" \;
+          cp "$LIBFFI_PREFIX/lib/libffi.a" "$OUT_DIR/ios-arm64/lib/"
+
+          JDK_DIR="build/ios-aarch64-zero-release/jdk"
+          if [ -d "build/ios-aarch64-zero-release/images/jdk" ]; then
+            JDK_DIR="build/ios-aarch64-zero-release/images/jdk"
+          fi
+          cp -R "$JDK_DIR/lib" "$OUT_DIR/java_bundle/" || true
+          cp -R "$JDK_DIR/conf" "$OUT_DIR/java_bundle/" || true
+
+          # Ensure cacerts is present so OkHttp inside extensions trusts HTTPS sites
+          if [ ! -f "$OUT_DIR/java_bundle/lib/security/cacerts" ] && [ -f "$BOOT_JDK/lib/security/cacerts" ]; then
+            mkdir -p "$OUT_DIR/java_bundle/lib/security"
+            cp "$BOOT_JDK/lib/security/cacerts" "$OUT_DIR/java_bundle/lib/security/cacerts"
+          fi
+
+          # Strip duplicate .a files out of java_bundle to keep IPA compact
+          find "$OUT_DIR/java_bundle" -name "*.a" -delete || true
+
+          ls -lh "$OUT_DIR/ios-arm64/lib/"
+          ls -lh "$OUT_DIR/java_bundle/"
 
       - name: Select Xcode
         run: |
@@ -62,21 +171,38 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Build unsigned Release .ipa
+      - name: Build unsigned Release .ipa with bundled OpenJDK
         working-directory: ios-app
         run: |
-          EXTRA_LDFLAGS=""
-          if [ -d "ThirdParty/OpenJDK/ios-arm64/lib" ] && ls ThirdParty/OpenJDK/ios-arm64/lib/*.a >/dev/null 2>&1; then
-            echo "Linking cached OpenJDK Mobile Zero static libraries:"
-            ls -lh ThirdParty/OpenJDK/ios-arm64/lib/*.a
-            FORCE_LOAD_FLAGS=""
-            for lib in "$(pwd)"/ThirdParty/OpenJDK/ios-arm64/lib/*.a; do
-              FORCE_LOAD_FLAGS="$FORCE_LOAD_FLAGS -Wl,-force_load,$lib"
-            done
-            EXTRA_LDFLAGS="OTHER_LDFLAGS=\$(inherited) $FORCE_LOAD_FLAGS -lz -liconv -lc++"
-          else
-            echo "No cached OpenJDK iOS runtime found yet — run Build OpenJDK iOS Runtime (Cached) once."
+          set -euo pipefail
+
+          OPENJDK_LIB_DIR="$(pwd)/ThirdParty/OpenJDK/ios-arm64/lib"
+          if [ ! -f "$OPENJDK_LIB_DIR/libjvm.a" ]; then
+            echo "ERROR: OpenJDK static libjvm.a not found at $OPENJDK_LIB_DIR"
+            exit 1
           fi
+
+          echo "Linking OpenJDK Mobile Zero static libraries:"
+          ls -lh "$OPENJDK_LIB_DIR"/*.a
+
+          # Force-load core JVM + JDK JNI libraries so JNI_CreateJavaVM and JNI_OnLoad_* symbols
+          # remain exported for dlsym(RTLD_DEFAULT, ...), and pass remaining archives normally.
+          FORCE_NAMES="libjvm.a libjava.a libverify.a libjimage.a libzip.a libnet.a libnio.a libjli.a libprefs.a libextnet.a libmanagement.a libmanagement_ext.a libffi.a"
+          FORCE_LOAD_FLAGS=""
+          EXTRA_ARCHIVE_FLAGS=""
+          for lib in "$OPENJDK_LIB_DIR"/*.a; do
+            base=$(basename "$lib")
+            case " $FORCE_NAMES " in
+              *" $base "*)
+                FORCE_LOAD_FLAGS="$FORCE_LOAD_FLAGS -Wl,-force_load,$lib"
+                ;;
+              *)
+                EXTRA_ARCHIVE_FLAGS="$EXTRA_ARCHIVE_FLAGS $lib"
+                ;;
+            esac
+          done
+
+          EXTRA_LDFLAGS="OTHER_LDFLAGS=\$(inherited) -Wl,-export_dynamic $FORCE_LOAD_FLAGS $EXTRA_ARCHIVE_FLAGS -lz -liconv -lc++"
 
           xcodebuild \
             -project Animetail.xcodeproj \
@@ -88,14 +214,23 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            ${EXTRA_LDFLAGS:+"$EXTRA_LDFLAGS"} \
+            STRIP_INSTALLED_PRODUCT=NO \
+            DEAD_CODE_STRIPPING=NO \
+            "$EXTRA_LDFLAGS" \
             build
 
           APP_DIR="build/DerivedData/Build/Products/Release-iphoneos/Animetail.app"
           cp extension-host/build/libs/anitail-extension-host.jar "$APP_DIR/"
-          if [ -d "ThirdParty/OpenJDK/java_bundle" ]; then
-            cp -R ThirdParty/OpenJDK/java_bundle "$APP_DIR/"
+          cp -R ThirdParty/OpenJDK/java_bundle "$APP_DIR/"
+
+          # Hard verification gate: never produce an IPA without OpenJDK + host JAR
+          test -s "$APP_DIR/anitail-extension-host.jar"
+          test -d "$APP_DIR/java_bundle"
+          if ! nm -gU "$APP_DIR/Animetail" | grep -q "JNI_CreateJavaVM"; then
+            echo "ERROR: JNI_CreateJavaVM symbol missing from Animetail binary!"
+            exit 1
           fi
+          echo "Verified: JNI_CreateJavaVM exported, anitail-extension-host.jar and java_bundle bundled."
 
           mkdir -p build/ipa/Payload
           cp -R "$APP_DIR" build/ipa/Payload/

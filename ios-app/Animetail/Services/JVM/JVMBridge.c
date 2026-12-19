@@ -6,10 +6,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /*
  * Minimal JNI ABI definitions (matches standard OpenJDK jni.h for 64-bit arm64/x86_64)
- * so this C bridge compiles cleanly with or without OpenJDK headers staged in the repo.
+ * so this C bridge compiles cleanly without requiring JDK headers at compile time.
  */
 typedef int32_t jint;
 typedef int64_t jlong;
@@ -60,7 +61,7 @@ struct JNIInvokeInterface_ {
 /*
  * Offset-accurate JNIEnv function table up to the methods we call:
  * FindClass (6), ExceptionOccurred (15), ExceptionClear (17), NewGlobalRef (21),
- * DeleteLocalRef (23), GetStaticMethodID (113), CallStaticObjectMethod (114),
+ * DeleteLocalRef (23), GetStaticMethodID (113), CallStaticObjectMethodA (116),
  * NewStringUTF (167), GetStringUTFChars (169), ReleaseStringUTFChars (170).
  */
 struct JNINativeInterface_ {
@@ -81,16 +82,97 @@ typedef void (*FnReleaseStringUTFChars)(JNIEnv *env, jstring str, const char *ch
 typedef jint (*FnJNI_CreateJavaVM)(JavaVM **pvm, void **penv, void *args);
 
 static pthread_mutex_t g_jvm_mutex = PTHREAD_MUTEX_INITIALIZER;
+static void *g_libjvm_handle = NULL;
 static JavaVM *g_vm = NULL;
 static jclass g_host_class = NULL;
 static jmethodID g_dispatch_method = NULL;
 
-static FnJNI_CreateJavaVM resolve_create_java_vm(void) {
-    return (FnJNI_CreateJavaVM)dlsym(RTLD_DEFAULT, "JNI_CreateJavaVM");
+static const char *kLibJvmRelPaths[] = {
+    "lib/server/libjvm.dylib",
+    "lib/zero/libjvm.dylib",
+    "lib/client/libjvm.dylib",
+    "lib/libjvm.dylib",
+    "jre/lib/server/libjvm.dylib",
+    "jre/lib/zero/libjvm.dylib",
+    NULL
+};
+
+static const char *kLibJliRelPaths[] = {
+    "lib/libjli.dylib",
+    "lib/jli/libjli.dylib",
+    "jre/lib/jli/libjli.dylib",
+    NULL
+};
+
+static bool find_libjvm_path(const char *java_home, char *out_path, size_t out_len) {
+    if (!java_home || java_home[0] == '\0') return false;
+    for (int i = 0; kLibJvmRelPaths[i] != NULL; i++) {
+        snprintf(out_path, out_len, "%s/%s", java_home, kLibJvmRelPaths[i]);
+        if (access(out_path, R_OK) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static FnJNI_CreateJavaVM resolve_create_java_vm(const char *java_home, char *err_buf, int err_buf_len) {
+    /* 1) Static link check (if OpenJDK static libs were linked directly into the binary) */
+    FnJNI_CreateJavaVM fn = (FnJNI_CreateJavaVM)dlsym(RTLD_DEFAULT, "JNI_CreateJavaVM");
+    if (fn) return fn;
+
+    /* 2) Already dlopen'd handle */
+    if (g_libjvm_handle) {
+        fn = (FnJNI_CreateJavaVM)dlsym(g_libjvm_handle, "JNI_CreateJavaVM");
+        if (fn) return fn;
+    }
+
+    /* 3) Dynamic load from bundled java_bundle */
+    if (!java_home || java_home[0] == '\0') {
+        return NULL;
+    }
+
+    /* Preload libjli.dylib if bundled so libjvm.dylib symbols resolve cleanly */
+    char jli_path[1024];
+    for (int i = 0; kLibJliRelPaths[i] != NULL; i++) {
+        snprintf(jli_path, sizeof(jli_path), "%s/%s", java_home, kLibJliRelPaths[i]);
+        if (access(jli_path, R_OK) == 0) {
+            dlopen(jli_path, RTLD_GLOBAL | RTLD_LAZY);
+            break;
+        }
+    }
+
+    char jvm_path[1024];
+    if (!find_libjvm_path(java_home, jvm_path, sizeof(jvm_path))) {
+        if (err_buf && err_buf_len > 0) {
+            snprintf(err_buf, (size_t)err_buf_len, "libjvm.dylib not found inside %s", java_home);
+        }
+        return NULL;
+    }
+
+    g_libjvm_handle = dlopen(jvm_path, RTLD_GLOBAL | RTLD_NOW);
+    if (!g_libjvm_handle) {
+        const char *dlerr = dlerror();
+        if (err_buf && err_buf_len > 0) {
+            snprintf(err_buf, (size_t)err_buf_len, "dlopen(%s) failed: %s", jvm_path, dlerr ? dlerr : "unknown error");
+        }
+        return NULL;
+    }
+
+    fn = (FnJNI_CreateJavaVM)dlsym(g_libjvm_handle, "JNI_CreateJavaVM");
+    if (!fn && err_buf && err_buf_len > 0) {
+        snprintf(err_buf, (size_t)err_buf_len, "JNI_CreateJavaVM symbol not found in %s", jvm_path);
+    }
+    return fn;
 }
 
 bool anitail_jvm_is_available(void) {
-    return resolve_create_java_vm() != NULL;
+    return dlsym(RTLD_DEFAULT, "JNI_CreateJavaVM") != NULL || g_libjvm_handle != NULL;
+}
+
+bool anitail_jvm_is_available_at(const char *java_home) {
+    if (anitail_jvm_is_available()) return true;
+    char jvm_path[1024];
+    return find_libjvm_path(java_home, jvm_path, sizeof(jvm_path));
 }
 
 static void write_err(char *buf, int len, const char *msg) {
@@ -112,41 +194,52 @@ int anitail_jvm_start(
         return 0;
     }
 
-    FnJNI_CreateJavaVM create_vm = resolve_create_java_vm();
+    if (java_home && java_home[0] != '\0') {
+        setenv("JAVA_HOME", java_home, 1);
+    }
+
+    char dl_err[512] = {0};
+    FnJNI_CreateJavaVM create_vm = resolve_create_java_vm(java_home, dl_err, sizeof(dl_err));
     if (!create_vm) {
-        write_err(err_buf, err_buf_len, "Embedded OpenJDK runtime is not linked in this build.");
+        write_err(err_buf, err_buf_len, dl_err[0] ? dl_err : "Embedded OpenJDK runtime is not bundled in this build.");
         pthread_mutex_unlock(&g_jvm_mutex);
         return -1;
     }
 
     char opt_home[1024];
+    char opt_libpath[1024];
     char opt_cp[1024];
     char opt_data[1024];
     char opt_tmp[1024];
     snprintf(opt_home, sizeof(opt_home), "-Djava.home=%s", java_home ? java_home : "");
+    snprintf(opt_libpath, sizeof(opt_libpath), "-Djava.library.path=%s/lib", java_home ? java_home : "");
     snprintf(opt_cp, sizeof(opt_cp), "-Djava.class.path=%s", host_jar_path ? host_jar_path : "");
     snprintf(opt_data, sizeof(opt_data), "-Danitail.data.dir=%s", data_dir ? data_dir : "");
     snprintf(opt_tmp, sizeof(opt_tmp), "-Djava.io.tmpdir=%s", data_dir ? data_dir : "/tmp");
 
-    JavaVMOption options[7];
-    options[0].optionString = "-Xint"; /* Interpreter mode: iOS blocks JIT */
+    JavaVMOption options[9];
+    options[0].optionString = "-Xint"; /* Pure interpreter mode: works on stock iOS without JIT */
     options[0].extraInfo = NULL;
     options[1].optionString = "-Xmx256m";
     options[1].extraInfo = NULL;
     options[2].optionString = "-Xms32m";
     options[2].extraInfo = NULL;
-    options[3].optionString = opt_home;
+    options[3].optionString = "-XX:-UseCompressedOops";
     options[3].extraInfo = NULL;
-    options[4].optionString = opt_cp;
+    options[4].optionString = opt_home;
     options[4].extraInfo = NULL;
-    options[5].optionString = opt_data;
+    options[5].optionString = opt_libpath;
     options[5].extraInfo = NULL;
-    options[6].optionString = opt_tmp;
+    options[6].optionString = opt_cp;
     options[6].extraInfo = NULL;
+    options[7].optionString = opt_data;
+    options[7].extraInfo = NULL;
+    options[8].optionString = opt_tmp;
+    options[8].extraInfo = NULL;
 
     JavaVMInitArgs vm_args;
     vm_args.version = JNI_VERSION_1_8;
-    vm_args.nOptions = 7;
+    vm_args.nOptions = 9;
     vm_args.options = options;
     vm_args.ignoreUnrecognized = 1;
 

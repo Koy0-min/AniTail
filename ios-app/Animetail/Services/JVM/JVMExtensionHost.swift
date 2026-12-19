@@ -130,11 +130,12 @@ final class JVMExtensionHost {
         try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: jarsDir, withIntermediateDirectories: true)
 
-        isRuntimeAvailable = anitail_jvm_is_available() && hostJarBundleURL != nil
+        let jvmPresent = anitail_jvm_is_available_at(javaHomeBundleURL?.path ?? "")
+        isRuntimeAvailable = jvmPresent && hostJarBundleURL != nil
         if isRuntimeAvailable {
-            statusMessage = "OpenJDK Mobile Zero (-Xint) ready"
-        } else if !anitail_jvm_is_available() {
-            statusMessage = "OpenJDK runtime not linked (using JS / Bridge fallbacks)"
+            statusMessage = "OpenJDK 17 iOS (-Xint) ready"
+        } else if !jvmPresent {
+            statusMessage = "OpenJDK runtime not bundled in this build"
         } else {
             statusMessage = "Host JAR not bundled"
         }
@@ -169,7 +170,7 @@ final class JVMExtensionHost {
     @MainActor
     func ensureStarted() async throws {
         if isStarted { return }
-        guard anitail_jvm_is_available() else {
+        guard anitail_jvm_is_available_at(javaHomeBundleURL?.path ?? "") else {
             throw JVMHostError.runtimeNotBundled
         }
         guard let hostJar = hostJarBundleURL else {

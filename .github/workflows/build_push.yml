@@ -10,6 +10,10 @@ on:
       - '*'
     tags:
       - v*
+    paths-ignore:
+      - 'ios-app/**'
+      - '.github/workflows/ios-build.yml'
+      - '.github/workflows/build-openjdk-ios.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -116,12 +120,17 @@ jobs:
           java-version-file: .github/.java-version
           distribution: temurin
 
+      # Only used at runtime by Google Drive sync; skip on forks without the secret.
       - name: Write client_secrets.json
-        uses: DamianReeves/write-file-action@v1.2
-        with:
-          path: app/src/main/assets/client_secrets.json
-          contents: ${{ secrets.CLIENT_SECRETS_TEXT }}
-          write-mode: overwrite
+        env:
+          CLIENT_SECRETS_TEXT: ${{ secrets.CLIENT_SECRETS_TEXT }}
+        run: |
+          if [ -n "$CLIENT_SECRETS_TEXT" ]; then
+            mkdir -p app/src/main/assets
+            printf '%s' "$CLIENT_SECRETS_TEXT" > app/src/main/assets/client_secrets.json
+          else
+            echo "CLIENT_SECRETS_TEXT not set; skipping (Google Drive sync will be unavailable)."
+          fi
 
       - name: Set up gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
