@@ -28,7 +28,7 @@ dependencies {
     implementation("org.jsoup:jsoup:1.18.1")
     implementation("io.reactivex:rxjava:1.3.8")
     implementation("com.google.code.gson:gson:2.11.0")
-    implementation("com.github.inorichi.injekt:injekt-core:65b0440")
+    implementation("uy.kohesive.injekt:injekt-core:1.16.1")
 
     // On-device APK (.dex) -> JAR (.class) bytecode translator
     implementation("com.github.pxb1988.dex2jar:dex-translator:v2.4")

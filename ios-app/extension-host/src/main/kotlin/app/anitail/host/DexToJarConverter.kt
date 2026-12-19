@@ -38,12 +38,7 @@ object DexToJarConverter {
 
             if (dexFiles.size == 1) {
                 Dex2jar.from(dexFiles.first())
-                    .reUseReg(false)
-                    .topoLogicalSort(true)
                     .skipDebug(true)
-                    .optimizeSynchronized(false)
-                    .printIR(false)
-                    .noCode(false)
                     .to(outputJar.toPath())
                 return outputJar
             }
