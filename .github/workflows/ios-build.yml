@@ -158,7 +158,7 @@ jobs:
 
           additions = ["\n// iOS arm64 Zero W^X no-op stubs (pure -Xint interpreter, no JIT)"]
           if "DefaultWXWriteMode" not in zero_src:
-              additions.append("bool DefaultWXWriteMode = false;")
+              additions.append("WXMode DefaultWXWriteMode = WXMode{};")
           if "_jit_exec_enabled" not in zero_src:
               additions.append(f"{jit_storage}bool os::_jit_exec_enabled = false;")
           if "thread_wx_enable_write_impl" not in zero_src:
