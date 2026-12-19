@@ -67,8 +67,13 @@ jobs:
         run: |
           EXTRA_LDFLAGS=""
           if [ -d "ThirdParty/OpenJDK/ios-arm64/lib" ] && ls ThirdParty/OpenJDK/ios-arm64/lib/*.a >/dev/null 2>&1; then
-            echo "Linking cached OpenJDK Mobile Zero static libraries..."
-            EXTRA_LDFLAGS="OTHER_LDFLAGS=\$(inherited) -L$(pwd)/ThirdParty/OpenJDK/ios-arm64/lib -Wl,-all_load $(ls $(pwd)/ThirdParty/OpenJDK/ios-arm64/lib/*.a | tr '\n' ' ') -lz -liconv -lc++"
+            echo "Linking cached OpenJDK Mobile Zero static libraries:"
+            ls -lh ThirdParty/OpenJDK/ios-arm64/lib/*.a
+            FORCE_LOAD_FLAGS=""
+            for lib in "$(pwd)"/ThirdParty/OpenJDK/ios-arm64/lib/*.a; do
+              FORCE_LOAD_FLAGS="$FORCE_LOAD_FLAGS -Wl,-force_load,$lib"
+            done
+            EXTRA_LDFLAGS="OTHER_LDFLAGS=\$(inherited) $FORCE_LOAD_FLAGS -lz -liconv -lc++"
           else
             echo "No cached OpenJDK iOS runtime found yet — run Build OpenJDK iOS Runtime (Cached) once."
           fi
