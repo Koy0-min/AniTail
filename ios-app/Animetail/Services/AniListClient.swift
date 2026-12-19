@@ -98,7 +98,7 @@ struct AniListClient {
 
     func trending(page: Int = 1, perPage: Int = 20) async throws -> [Anime] {
         let response: PageResponse = try await send(
-            trendingQuery,
+            Self.trendingQuery,
             variables: PageVariables(page: page, perPage: perPage)
         )
         return response.page.media.map(map)
@@ -108,7 +108,7 @@ struct AniListClient {
     func currentSeason(page: Int = 1, perPage: Int = 20) async throws -> [Anime] {
         let year = Calendar.current.component(.year, from: Date())
         let response: PageResponse = try await send(
-            seasonQuery,
+            Self.seasonQuery,
             variables: SeasonVariables(season: currentSeasonName(), seasonYear: year, page: page, perPage: perPage)
         )
         return response.page.media.map(map)
@@ -121,7 +121,7 @@ struct AniListClient {
         perPage: Int = 20
     ) async throws -> [Anime] {
         let response: PageResponse = try await send(
-            searchQuery,
+            Self.searchQuery,
             variables: SearchVariables(
                 search: query.isEmpty ? nil : query,
                 genreIn: filters.genres.isEmpty ? nil : filters.genres,
@@ -136,7 +136,7 @@ struct AniListClient {
     }
 
     func detail(id: Int) async throws -> Anime {
-        let response: DetailResponse = try await send(detailQuery, variables: DetailVariables(id: id))
+        let response: DetailResponse = try await send(Self.detailQuery, variables: DetailVariables(id: id))
         guard let media = response.media else {
             throw AniListError.graphQLError("That anime could not be found on AniList.")
         }
