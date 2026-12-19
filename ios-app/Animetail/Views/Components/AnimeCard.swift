@@ -60,8 +60,8 @@ struct AnimeCard: View {
         anime: Anime(
             id: 1,
             title: "Sample Anime With A Really Long Title That Wraps",
-            averageScore: 82,
-            format: "TV"
+            format: "TV",
+            averageScore: 82
         )
     )
     .frame(width: 140)
