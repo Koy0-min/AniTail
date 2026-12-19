@@ -89,24 +89,39 @@ jobs:
           git clone --depth 1 --branch master https://github.com/openjdk/mobile.git "$WORK_DIR"
           cd "$WORK_DIR"
 
-          # Detect required Boot JDK (N or N-1) from openjdk/mobile version-numbers.conf
+          # Detect required Boot JDK (N, N-1, or N-2) from openjdk/mobile version-numbers.conf
           FEATURE_VER=$(grep '^DEFAULT_VERSION_FEATURE=' make/conf/version-numbers.conf | cut -d= -f2 | tr -d '[:space:]')
-          BOOT_PREV=$((FEATURE_VER - 1))
-          echo "openjdk/mobile feature version: $FEATURE_VER (requires Boot JDK $BOOT_PREV or $FEATURE_VER)"
+          BOOT_PREV1=$((FEATURE_VER - 1))
+          BOOT_PREV2=$((FEATURE_VER - 2))
+          echo "openjdk/mobile feature version: $FEATURE_VER (accepts Boot JDK $BOOT_PREV2, $BOOT_PREV1, or $FEATURE_VER)"
+
+          check_jdk_version() {
+            local jdk_home="$1"
+            [ -x "$jdk_home/bin/java" ] || return 1
+            local major
+            major=$("$jdk_home/bin/java" -version 2>&1 | head -n 1 | sed -E 's/.*"([0-9]+).*/\1/')
+            case "$major" in
+              "$FEATURE_VER"|"$BOOT_PREV1"|"$BOOT_PREV2") return 0 ;;
+              *) return 1 ;;
+            esac
+          }
 
           BOOT_JDK=""
-          for ver in "$FEATURE_VER" "$BOOT_PREV"; do
-            if candidate=$(/usr/libexec/java_home -v "$ver" 2>/dev/null); then
+          for ver in "$FEATURE_VER" "$BOOT_PREV1" "$BOOT_PREV2"; do
+            if candidate=$(/usr/libexec/java_home -v "$ver" --failfast 2>/dev/null) && check_jdk_version "$candidate"; then
               BOOT_JDK="$candidate"
               break
             fi
           done
           if [ -z "$BOOT_JDK" ]; then
-            brew install "openjdk@${BOOT_PREV}" || brew install openjdk
-            if [ -d "$(brew --prefix "openjdk@${BOOT_PREV}" 2>/dev/null)/libexec/openjdk.jdk/Contents/Home" ]; then
-              BOOT_JDK="$(brew --prefix "openjdk@${BOOT_PREV}")/libexec/openjdk.jdk/Contents/Home"
+            brew install openjdk
+            candidate="$(brew --prefix openjdk)/libexec/openjdk.jdk/Contents/Home"
+            if check_jdk_version "$candidate"; then
+              BOOT_JDK="$candidate"
             else
-              BOOT_JDK="$(brew --prefix openjdk)/libexec/openjdk.jdk/Contents/Home"
+              echo "ERROR: Homebrew openjdk at $candidate does not match $BOOT_PREV2/$BOOT_PREV1/$FEATURE_VER"
+              "$candidate/bin/java" -version || true
+              exit 1
             fi
           fi
           echo "Using Boot JDK: $BOOT_JDK"
