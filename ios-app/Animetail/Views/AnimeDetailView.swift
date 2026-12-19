@@ -10,8 +10,12 @@ struct AnimeDetailView: View {
 
     @Environment(LibraryStore.self) private var library
     @Environment(TrackingStore.self) private var tracking
-    @Environment(ExtensionStore.self) private var extensions
+    @Environment(JVMExtensionHost.self) private var jvmHost
     @Environment(DownloadManager.self) private var downloads
+
+    private var activeAnimeSource: JVMSourceDescriptor? {
+        jvmHost.allAnimeSources.first
+    }
 
     @State private var full: Anime?
     @State private var loadError: String?
@@ -91,7 +95,7 @@ struct AnimeDetailView: View {
         .navigationTitle(display.title)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: display.id) { await loadFull() }
-        .task(id: "\(display.id)-\(extensions.activeModule?.id ?? "none")") {
+        .task(id: "\(display.id)-\(activeAnimeSource?.id ?? "none")") {
             await loadExtensionEpisodes()
         }
         .fullScreenCover(item: $activePlayback) { session in
@@ -188,8 +192,8 @@ struct AnimeDetailView: View {
                         .frame(maxWidth: .infinity)
                 } else {
                     Label(
-                        extensions.activeModule == nil ? "Add Source" : "Play",
-                        systemImage: extensions.activeModule == nil ? "puzzlepiece.extension" : "play.fill"
+                        activeAnimeSource == nil ? "Add Source" : "Play",
+                        systemImage: activeAnimeSource == nil ? "puzzlepiece.extension" : "play.fill"
                     )
                     .frame(maxWidth: .infinity)
                 }
@@ -232,7 +236,7 @@ struct AnimeDetailView: View {
     }
 
     private func handlePlayTap() {
-        guard extensions.activeModule != nil else {
+        guard activeAnimeSource != nil else {
             showExtensionsSheet = true
             return
         }
@@ -434,7 +438,7 @@ struct AnimeDetailView: View {
                 Text("Episodes")
                     .font(.title3.bold())
                 Spacer()
-                if let module = extensions.activeModule {
+                if let source = activeAnimeSource {
                     if searchMatches.count > 1 {
                         Button("Change match") {
                             showMatchPicker = true
@@ -444,7 +448,7 @@ struct AnimeDetailView: View {
                     Button {
                         showExtensionsSheet = true
                     } label: {
-                        Text(module.sourceName)
+                        Text(source.name)
                             .font(.caption)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -453,7 +457,7 @@ struct AnimeDetailView: View {
                 }
             }
 
-            if extensions.activeModule == nil {
+            if activeAnimeSource == nil {
                 Button {
                     showExtensionsSheet = true
                 } label: {
@@ -461,10 +465,10 @@ struct AnimeDetailView: View {
                         Image(systemName: "puzzlepiece.extension")
                             .foregroundStyle(Theme.brand)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Install a JS extension to watch in-app")
+                            Text("Install an Aniyomi extension to watch in-app")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(.primary)
-                            Text("Supports Sora-compatible module JSON URLs")
+                            Text("Converts .apk extensions to on-device .jar plugins")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -479,7 +483,7 @@ struct AnimeDetailView: View {
             } else if isLoadingExtension {
                 HStack(spacing: 8) {
                     ProgressView()
-                    Text("Loading episodes from \(extensions.activeModule?.sourceName ?? "source")…")
+                    Text("Loading episodes from \(activeAnimeSource?.name ?? "source")…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -496,7 +500,7 @@ struct AnimeDetailView: View {
                     .controlSize(.small)
                 }
             } else if extensionEpisodes.isEmpty {
-                Text("No episodes matched on \(extensions.activeModule?.sourceName ?? "active source").")
+                Text("No episodes matched on \(activeAnimeSource?.name ?? "active source").")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
@@ -654,7 +658,7 @@ struct AnimeDetailView: View {
     }
 
     private func loadExtensionEpisodes() async {
-        guard let module = extensions.activeModule else {
+        guard let source = activeAnimeSource else {
             searchMatches = []
             selectedMatch = nil
             extensionEpisodes = []
@@ -668,7 +672,10 @@ struct AnimeDetailView: View {
 
         do {
             let query = display.romajiTitle.isEmpty ? display.title : display.romajiTitle
-            let matches = try await extensions.search(keyword: query, using: module)
+            let jvmMatches = try await jvmHost.getSearchAnime(sourceId: source.id, query: query)
+            let matches = jvmMatches.map {
+                ExtensionSearchResult(title: $0.title, image: $0.thumbnailUrl, href: $0.url)
+            }
             searchMatches = matches
             guard let best = matches.first else {
                 selectedMatch = nil
@@ -676,7 +683,7 @@ struct AnimeDetailView: View {
                 return
             }
             selectedMatch = best
-            extensionEpisodes = try await extensions.episodes(for: best.href, using: module)
+            await fetchEpisodes(for: best)
         } catch {
             extensionError = error.localizedDescription
             extensionEpisodes = []
@@ -684,13 +691,24 @@ struct AnimeDetailView: View {
     }
 
     private func fetchEpisodes(for match: ExtensionSearchResult) async {
-        guard let module = extensions.activeModule else { return }
+        guard let source = activeAnimeSource else { return }
         isLoadingExtension = true
         extensionError = nil
         defer { isLoadingExtension = false }
 
         do {
-            extensionEpisodes = try await extensions.episodes(for: match.href, using: module)
+            let item = JVMMediaItem(
+                url: match.href,
+                title: match.title,
+                thumbnailUrl: match.image,
+                author: nil,
+                description: nil,
+                genre: nil
+            )
+            let eps = try await jvmHost.getEpisodeList(sourceId: source.id, anime: item)
+            extensionEpisodes = eps.map {
+                ExtensionEpisode(number: $0.episodeNumber >= 0 ? $0.episodeNumber : 1, href: $0.url, title: $0.name)
+            }
         } catch {
             extensionError = error.localizedDescription
             extensionEpisodes = []
@@ -698,7 +716,7 @@ struct AnimeDetailView: View {
     }
 
     private func play(_ episode: ExtensionEpisode) {
-        guard let module = extensions.activeModule else {
+        guard let source = activeAnimeSource else {
             showExtensionsSheet = true
             return
         }
@@ -708,7 +726,8 @@ struct AnimeDetailView: View {
                 episode: episode,
                 allEpisodes: extensionEpisodes,
                 sources: [StreamSource(url: localURL, headers: [:], quality: "Offline")],
-                module: module
+                sourceId: source.id,
+                sourceName: source.name
             )
             return
         }
@@ -716,13 +735,21 @@ struct AnimeDetailView: View {
         Task {
             defer { resolvingEpisodeId = nil }
             do {
-                let streams = try await extensions.resolveStreams(for: episode.href, using: module)
+                let jvmEp = JVMEpisodeItem(
+                    url: episode.href,
+                    name: episode.title ?? "Episode \(episode.displayNumber)",
+                    episodeNumber: episode.number,
+                    dateUpload: 0,
+                    scanlator: nil
+                )
+                let streams = try await jvmHost.getVideoList(sourceId: source.id, episode: jvmEp)
                 activePlayback = PlaybackSession(
                     anime: display,
                     episode: episode,
                     allEpisodes: extensionEpisodes,
                     sources: streams,
-                    module: module
+                    sourceId: source.id,
+                    sourceName: source.name
                 )
             } catch {
                 trackingErrorMessage = error.localizedDescription
@@ -732,7 +759,7 @@ struct AnimeDetailView: View {
     }
 
     private func download(_ episode: ExtensionEpisode) {
-        guard let module = extensions.activeModule else {
+        guard let source = activeAnimeSource else {
             showExtensionsSheet = true
             return
         }
@@ -740,7 +767,14 @@ struct AnimeDetailView: View {
         Task {
             defer { resolvingEpisodeId = nil }
             do {
-                let streams = try await extensions.resolveStreams(for: episode.href, using: module)
+                let jvmEp = JVMEpisodeItem(
+                    url: episode.href,
+                    name: episode.title ?? "Episode \(episode.displayNumber)",
+                    episodeNumber: episode.number,
+                    dateUpload: 0,
+                    scanlator: nil
+                )
+                let streams = try await jvmHost.getVideoList(sourceId: source.id, episode: jvmEp)
                 guard let first = streams.first else { return }
                 downloads.enqueue(anime: display, episode: episode, source: first)
             } catch {
@@ -767,7 +801,7 @@ struct AnimeDetailView: View {
         )
         .environment(LibraryStore())
         .environment(TrackingStore())
-        .environment(ExtensionStore())
+        .environment(JVMExtensionHost())
         .environment(DownloadManager())
         .environment(HistoryStore())
     }

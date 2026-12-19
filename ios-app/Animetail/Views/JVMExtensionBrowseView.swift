@@ -222,15 +222,13 @@ struct JVMMangaDetailView: View {
                     href: ch.url,
                     title: ch.name
                 )
-                let jvmModule = ExtensionModule(
-                    manifestURL: "jvm::\(source.id)",
-                    sourceName: source.name,
-                    scriptUrl: "",
-                    asyncJS: false,
-                    softsub: false,
-                    scriptSource: "",
-                    installedAt: Date()
-                )
+                let allMapped = chapters.map {
+                    MangaChapter(
+                        number: $0.chapterNumber >= 0 ? $0.chapterNumber : 0,
+                        href: $0.url,
+                        title: $0.name
+                    )
+                }
                 let searchResult = ExtensionSearchResult(
                     title: manga.title,
                     image: manga.thumbnailUrl,
@@ -238,9 +236,10 @@ struct JVMMangaDetailView: View {
                 )
                 readerSession = MangaReaderSession(
                     manga: searchResult,
-                    module: jvmModule,
+                    sourceId: source.id,
+                    sourceName: source.name,
                     chapter: mappedChapter,
-                    allChapters: [mappedChapter],
+                    allChapters: allMapped,
                     pages: pages
                 )
             } catch {
@@ -360,21 +359,13 @@ struct JVMAnimeDetailView: View {
                     descriptionText: anime.description,
                     coverImageURL: anime.thumbnailUrl.flatMap { URL(string: $0) }
                 )
-                let jvmModule = ExtensionModule(
-                    manifestURL: "jvm::\(source.id)",
-                    sourceName: source.name,
-                    scriptUrl: "",
-                    asyncJS: false,
-                    softsub: streams.contains(where: { $0.subtitleURL != nil }),
-                    scriptSource: "",
-                    installedAt: Date()
-                )
                 playbackSession = PlaybackSession(
                     anime: animeModel,
                     episode: mappedEp,
                     allEpisodes: allMapped,
                     sources: streams,
-                    module: jvmModule
+                    sourceId: source.id,
+                    sourceName: source.name
                 )
             } catch {
                 errorMessage = error.localizedDescription

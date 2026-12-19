@@ -4,8 +4,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// Presentation anchor for `ASWebAuthenticationSession` backed by the active
-/// foreground `UIWindowScene`'s key window so the OAuth sheet presents reliably
-/// on iOS 17+.
+/// foreground `UIWindowScene`'s key window so OAuth sheets present reliably on iOS 17+.
 final class AuthPresentationShim: NSObject, ASWebAuthenticationPresentationContextProviding {
     static let shared = AuthPresentationShim()
 
@@ -20,88 +19,176 @@ final class AuthPresentationShim: NSObject, ASWebAuthenticationPresentationConte
     }
 }
 
+/// Android Aniyomi / Animetail-style "More" & Settings hub.
 struct SettingsView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(TrackingStore.self) private var tracking
-    @Environment(ExtensionStore.self) private var extensions
+    @Environment(RepoStore.self) private var repoStore
+    @Environment(JVMExtensionHost.self) private var jvmHost
+    @Environment(DownloadManager.self) private var downloads
     @Environment(HistoryStore.self) private var history
+
     @AppStorage("appearanceMode") private var appearanceMode = AppearanceMode.system
+    @AppStorage("showNSFWExtensions") private var showNSFW = false
+    @AppStorage("playerDefaultSpeed") private var defaultSpeed: Double = 1.0
+    @AppStorage("playerSkipSeconds") private var skipSeconds: Int = 85
+    @AppStorage("playerAutoNext") private var autoNext: Bool = true
+    @AppStorage("playerSubtitleSize") private var subtitleSize: Double = 18
+    @AppStorage("mangaReadingMode") private var readingMode = MangaReadingMode.vertical
+    @AppStorage("readerBackground") private var readerBackground = ReaderBackground.black
+    @AppStorage("readerShowPageNumber") private var showPageNumber = true
+    @AppStorage("readerKeepScreenOn") private var keepScreenOn = true
 
     @State private var authSession: ASWebAuthenticationSession?
     @State private var isSigningIn = false
     @State private var isSigningInMAL = false
     @State private var isImporting = false
-
     @State private var alertTitle = ""
     @State private var alertMessage = ""
     @State private var showAlert = false
-
     @State private var showSignOutConfirmation = false
     @State private var showMALSignOutConfirmation = false
-
     @State private var exportDocument: AnimetailBackupDocument?
     @State private var showExporter = false
     @State private var showImporter = false
 
     private var appVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "—"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.0"
     }
 
     var body: some View {
         NavigationStack {
             List {
-                extensionsSection
-                anilistSection
-                malSection
-                dataSection
-                appearanceSection
-                aboutSection
-                portedSection
+                // Header banner (Android Aniyomi/Animetail More tab style)
+                Section {
+                    HStack(spacing: 14) {
+                        Image(systemName: "play.square.stack.fill")
+                            .font(.system(size: 36))
+                            .foregroundStyle(Theme.brand)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("AniTail")
+                                .font(.title3.bold())
+                            Text("v\(appVersion) · \(jvmHost.statusMessage)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                // Quick shortcuts matching Android More screen
+                Section {
+                    NavigationLink {
+                        ExtensionsView()
+                    } label: {
+                        HStack {
+                            Label("Extensions & Repos", systemImage: "puzzlepiece.extension.fill")
+                            Spacer()
+                            Text("\(jvmHost.installedExtensions.count) JAR")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    NavigationLink {
+                        DownloadsView()
+                    } label: {
+                        HStack {
+                            Label("Downloads", systemImage: "arrow.down.circle.fill")
+                            Spacer()
+                            Text("\(downloads.items.count)")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    NavigationLink {
+                        HistoryView()
+                    } label: {
+                        HStack {
+                            Label("Watch History", systemImage: "clock.arrow.circlepath")
+                            Spacer()
+                            Text("\(history.items.count)")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                // Settings Categories (Android Aniyomi / Animetail structure)
+                Section("Settings") {
+                    NavigationLink {
+                        appearanceSettingsPage
+                    } label: {
+                        Label("Appearance", systemImage: "paintbrush.fill")
+                    }
+
+                    NavigationLink {
+                        playerSettingsPage
+                    } label: {
+                        Label("Player", systemImage: "play.rectangle.fill")
+                    }
+
+                    NavigationLink {
+                        readerSettingsPage
+                    } label: {
+                        Label("Reader", systemImage: "book.pages.fill")
+                    }
+
+                    NavigationLink {
+                        trackingSettingsPage
+                    } label: {
+                        HStack {
+                            Label("Tracking", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                            Spacer()
+                            if tracking.isSignedIn || tracking.isMALSignedIn {
+                                Text("Connected")
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                    }
+
+                    NavigationLink {
+                        dataSettingsPage
+                    } label: {
+                        Label("Data & Backup", systemImage: "externaldrive.fill")
+                    }
+
+                    NavigationLink {
+                        aboutSettingsPage
+                    } label: {
+                        Label("About", systemImage: "info.circle.fill")
+                    }
+                }
             }
-            .navigationTitle("Settings")
+            .navigationTitle("More")
         }
         .alert(alertTitle, isPresented: $showAlert) {
             Button("OK", role: .cancel) { }
         } message: {
             Text(alertMessage)
         }
-        .confirmationDialog(
-            "Sign out of AniList?",
-            isPresented: $showSignOutConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("Sign Out", role: .destructive) {
-                tracking.signOut()
-            }
-        } message: {
-            Text("Your AniList list stays on anilist.co — it just stops syncing from this device.")
+        .confirmationDialog("Sign out of AniList?", isPresented: $showSignOutConfirmation, titleVisibility: .visible) {
+            Button("Sign Out", role: .destructive) { tracking.signOut() }
         }
-        .confirmationDialog(
-            "Sign out of MyAnimeList?",
-            isPresented: $showMALSignOutConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("Sign Out", role: .destructive) {
-                tracking.signOutMAL()
-            }
+        .confirmationDialog("Sign out of MyAnimeList?", isPresented: $showMALSignOutConfirmation, titleVisibility: .visible) {
+            Button("Sign Out", role: .destructive) { tracking.signOutMAL() }
         }
         .fileExporter(
             isPresented: $showExporter,
             document: exportDocument,
             contentType: .json,
-            defaultFilename: "animetail-backup"
+            defaultFilename: "anitail-backup"
         ) { result in
             switch result {
             case .success:
-                presentAlert(title: "Backup Exported", message: "Saved your library, history, and extensions.")
+                presentAlert(title: "Backup Exported", message: "Saved your library, history, and extension repos.")
             case .failure(let error):
                 presentAlert(title: "Export Failed", message: error.localizedDescription)
             }
         }
-        .fileImporter(
-            isPresented: $showImporter,
-            allowedContentTypes: [.json]
-        ) { result in
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
             switch result {
             case .success(let url):
                 Task {
@@ -110,7 +197,7 @@ struct SettingsView: View {
                             from: url,
                             library: library,
                             history: history,
-                            extensions: extensions
+                            repoStore: repoStore
                         )
                         presentAlert(title: "Backup Restored", message: summary)
                     } catch {
@@ -123,208 +210,242 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Extensions
+    // MARK: - Sub-pages
 
-    private var extensionsSection: some View {
-        Section {
-            NavigationLink {
-                ExtensionsView()
-            } label: {
-                HStack {
-                    Label("JS Extensions", systemImage: "puzzlepiece.extension")
-                    Spacer()
-                    Text(extensions.activeModule?.sourceName ?? "None")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        } header: {
-            Text("Sources")
-        } footer: {
-            Text("Install Sora-compatible JavaScript modules to load episodes, download, and play streams in-app.")
-        }
-    }
-
-    // MARK: - AniList
-
-    private var anilistSection: some View {
-        Section {
-            if tracking.isSignedIn {
-                signedInRow(name: tracking.username ?? "Signed in", service: "AniList")
-                Button {
-                    importFromAniList()
-                } label: {
-                    if isImporting {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text("Importing library…")
-                        }
-                    } else {
-                        Label("Import list from AniList", systemImage: "arrow.triangle.2.circlepath")
+    private var appearanceSettingsPage: some View {
+        Form {
+            Section("Theme") {
+                Picker("App Theme", selection: $appearanceMode) {
+                    ForEach(AppearanceMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
                     }
                 }
-                .disabled(isImporting)
-
-                Button("Sign out", role: .destructive) {
-                    showSignOutConfirmation = true
-                }
-            } else {
-                Button {
-                    startAniListSignIn()
-                } label: {
-                    Label(
-                        isSigningIn ? "Signing in…" : "Sign in with AniList",
-                        systemImage: isSigningIn ? "hourglass" : "person.crop.circle"
-                    )
-                }
-                .disabled(!AniListTracker.hasClientId || isSigningIn)
+                .pickerStyle(.inline)
+                .labelsHidden()
             }
-        } header: {
-            Text("AniList")
-        } footer: {
-            Text(anilistFooter)
+
+            Section("Browse") {
+                Toggle("Show NSFW Extensions in Repos", isOn: $showNSFW)
+            }
         }
+        .navigationTitle("Appearance")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
-    // MARK: - MyAnimeList
+    private var playerSettingsPage: some View {
+        Form {
+            Section("Playback") {
+                Picker("Default Speed", selection: $defaultSpeed) {
+                    Text("0.75x").tag(0.75)
+                    Text("1.0x").tag(1.0)
+                    Text("1.25x").tag(1.25)
+                    Text("1.5x").tag(1.5)
+                    Text("2.0x").tag(2.0)
+                }
 
-    private var malSection: some View {
-        Section {
-            if tracking.isMALSignedIn {
-                signedInRow(name: tracking.malUsername ?? "Signed in", service: "MyAnimeList")
-                Button("Sign out", role: .destructive) {
-                    showMALSignOutConfirmation = true
-                }
-            } else {
-                Button {
-                    startMALSignIn()
-                } label: {
-                    Label(
-                        isSigningInMAL ? "Signing in…" : "Sign in with MyAnimeList",
-                        systemImage: isSigningInMAL ? "hourglass" : "person.crop.circle"
-                    )
-                }
-                .disabled(!MyAnimeListTracker.hasClientId || isSigningInMAL)
+                Stepper("Skip Intro: +\(skipSeconds)s", value: $skipSeconds, in: 15...180, step: 5)
+                Toggle("Auto-play Next Episode", isOn: $autoNext)
             }
-        } header: {
-            Text("MyAnimeList")
-        } footer: {
-            Text(malFooter)
-        }
-    }
 
-    // MARK: - History & Backup (Aidoku-style)
-
-    private var dataSection: some View {
-        Section("History & Backup") {
-            NavigationLink {
-                HistoryView()
-            } label: {
-                HStack {
-                    Label("Watch History", systemImage: "clock.arrow.circlepath")
-                    Spacer()
-                    Text("\(history.items.count)")
+            Section("Subtitles") {
+                VStack(alignment: .leading) {
+                    Text("Subtitle Font Size: \(Int(subtitleSize)) pt")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    Slider(value: $subtitleSize, in: 12...30, step: 1)
+                        .tint(Theme.brand)
+                }
+            }
+        }
+        .navigationTitle("Player")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var readerSettingsPage: some View {
+        Form {
+            Section("Default Reading Mode") {
+                Picker("Reading Mode", selection: $readingMode) {
+                    ForEach(MangaReadingMode.allCases) { mode in
+                        Label(mode.label, systemImage: mode.systemImage).tag(mode)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+
+            Section("Display") {
+                Picker("Background Color", selection: $readerBackground) {
+                    ForEach(ReaderBackground.allCases) { bg in
+                        Text(bg.label).tag(bg)
+                    }
+                }
+                Toggle("Show Page Number", isOn: $showPageNumber)
+                Toggle("Keep Screen On", isOn: $keepScreenOn)
+            }
+        }
+        .navigationTitle("Reader")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var trackingSettingsPage: some View {
+        Form {
+            Section("AniList") {
+                if tracking.isSignedIn {
+                    signedInRow(name: tracking.username ?? "Signed in", service: "AniList")
+                    Button {
+                        importFromAniList()
+                    } label: {
+                        if isImporting {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("Importing library…")
+                            }
+                        } else {
+                            Label("Import list from AniList", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                    .disabled(isImporting)
+
+                    Button("Sign out", role: .destructive) {
+                        showSignOutConfirmation = true
+                    }
+                } else {
+                    Button {
+                        startAniListSignIn()
+                    } label: {
+                        Label(
+                            isSigningIn ? "Signing in…" : "Sign in with AniList",
+                            systemImage: isSigningIn ? "hourglass" : "person.crop.circle"
+                        )
+                    }
+                    .disabled(!AniListTracker.hasClientId || isSigningIn)
                 }
             }
 
-            Button {
-                let backup = BackupManager.createBackup(
-                    library: library,
-                    history: history,
-                    extensions: extensions
-                )
-                exportDocument = AnimetailBackupDocument(backup: backup)
-                showExporter = true
-            } label: {
-                Label("Export Backup (.json)", systemImage: "square.and.arrow.up")
-            }
-
-            Button {
-                showImporter = true
-            } label: {
-                Label("Restore from Backup", systemImage: "square.and.arrow.down")
-            }
-        }
-    }
-
-    // MARK: - Appearance & About
-
-    private var appearanceSection: some View {
-        Section {
-            Picker("Theme", selection: $appearanceMode) {
-                ForEach(AppearanceMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
+            Section("MyAnimeList") {
+                if tracking.isMALSignedIn {
+                    signedInRow(name: tracking.malUsername ?? "Signed in", service: "MyAnimeList")
+                    Button("Sign out", role: .destructive) {
+                        showMALSignOutConfirmation = true
+                    }
+                } else {
+                    Button {
+                        startMALSignIn()
+                    } label: {
+                        Label(
+                            isSigningInMAL ? "Signing in…" : "Sign in with MyAnimeList",
+                            systemImage: isSigningInMAL ? "hourglass" : "person.crop.circle"
+                        )
+                    }
+                    .disabled(!MyAnimeListTracker.hasClientId || isSigningInMAL)
                 }
             }
-        } header: {
-            Text("Appearance")
         }
+        .navigationTitle("Tracking")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var aboutSection: some View {
-        Section("About") {
-            LabeledContent("Version", value: appVersion)
-            LabeledContent("Build", value: "SwiftUI rewrite (v0.3)")
-            Link(destination: URL(string: "https://github.com/Animetailapp/Animetail")!) {
-                Label("Source on GitHub", systemImage: "link")
+    private var dataSettingsPage: some View {
+        Form {
+            Section("Backup & Restore") {
+                Button {
+                    let backup = BackupManager.createBackup(
+                        library: library,
+                        history: history,
+                        repoStore: repoStore
+                    )
+                    exportDocument = AnimetailBackupDocument(backup: backup)
+                    showExporter = true
+                } label: {
+                    Label("Export Backup (.json)", systemImage: "square.and.arrow.up")
+                }
+
+                Button {
+                    showImporter = true
+                } label: {
+                    Label("Restore from Backup", systemImage: "square.and.arrow.down")
+                }
             }
         }
+        .navigationTitle("Data & Backup")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var portedSection: some View {
-        Section {
-            Label("Simkl / TMDB tracking", systemImage: "person.crop.circle.badge.questionmark")
-            Label("Chromecast / AirPlay extras", systemImage: "tv.badge.wifi")
-        } header: {
-            Text("Not ported yet")
+    private var aboutSettingsPage: some View {
+        Form {
+            Section {
+                LabeledContent("Version", value: appVersion)
+                LabeledContent("Extension Host", value: jvmHost.isRuntimeAvailable ? "OpenJDK Zero (-Xint)" : "Not linked")
+                LabeledContent("Installed JARs", value: "\(jvmHost.installedExtensions.count)")
+                LabeledContent("Saved Repos", value: "\(repoStore.repos.count)")
+            }
         }
+        .navigationTitle("About")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     // MARK: - Helpers
 
     private func signedInRow(name: String, service: String) -> some View {
-        HStack(spacing: 12) {
+        HStack {
             Image(systemName: "checkmark.circle.fill")
-                .font(.title3)
                 .foregroundStyle(.green)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name)
-                    .font(.headline)
+            VStack(alignment: .leading) {
+                Text(name).font(.subheadline.weight(.semibold))
                 Text("Connected to \(service)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Spacer()
         }
-        .padding(.vertical, 2)
     }
 
-    private var anilistFooter: String {
-        if tracking.isSignedIn {
-            return "Status and episode progress sync automatically, or pull your AniList library above."
+    private func startAniListSignIn() {
+        guard let url = AniListTracker.authorizeURL() else { return }
+        isSigningIn = true
+        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: AniListTracker.redirectScheme) { callbackURL, error in
+            isSigningIn = false
+            authSession = nil
+            if let error {
+                presentAlert(title: "AniList Sign-In Failed", message: error.localizedDescription)
+                return
+            }
+            guard let callbackURL, let token = AniListTracker.extractToken(from: callbackURL) else {
+                presentAlert(title: "AniList Sign-In Failed", message: "No access token returned.")
+                return
+            }
+            Task { await tracking.completeSignIn(token: token) }
         }
-        if !AniListTracker.hasClientId {
-            return "Set AniListTracker.clientId (redirect: animetail://anilist-auth) to enable sign-in."
-        }
-        return "Sign in to sync your anime library with AniList."
+        session.presentationContextProvider = AuthPresentationShim.shared
+        session.prefersEphemeralWebBrowserSession = false
+        authSession = session
+        session.start()
     }
 
-    private var malFooter: String {
-        if tracking.isMALSignedIn {
-            return "Library progress pushes to MyAnimeList automatically."
+    private func startMALSignIn() {
+        let verifier = MyAnimeListTracker.generateCodeVerifier()
+        guard let url = MyAnimeListTracker.authorizeURL(codeVerifier: verifier) else { return }
+        isSigningInMAL = true
+        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: MyAnimeListTracker.redirectScheme) { callbackURL, error in
+            isSigningInMAL = false
+            authSession = nil
+            if let error {
+                presentAlert(title: "MAL Sign-In Failed", message: error.localizedDescription)
+                return
+            }
+            guard let callbackURL, let code = MyAnimeListTracker.extractCode(from: callbackURL) else {
+                presentAlert(title: "MAL Sign-In Failed", message: "No authorization code returned.")
+                return
+            }
+            Task {
+                do {
+                    try await tracking.completeMALSignIn(code: code, codeVerifier: verifier)
+                } catch {
+                    presentAlert(title: "MAL Sign-In Failed", message: error.localizedDescription)
+                }
+            }
         }
-        if !MyAnimeListTracker.hasClientId {
-            return "Set MyAnimeListTracker.clientId (redirect: animetail://mal-auth) to enable sign-in."
-        }
-        return "Sign in with OAuth 2.0 PKCE to sync with MyAnimeList."
-    }
-
-    private func presentAlert(title: String, message: String) {
-        alertTitle = title
-        alertMessage = message
-        showAlert = true
+        session.presentationContextProvider = AuthPresentationShim.shared
+        authSession = session
+        session.start()
     }
 
     private func importFromAniList() {
@@ -333,74 +454,17 @@ struct SettingsView: View {
             defer { isImporting = false }
             do {
                 let count = try await tracking.importLibrary(into: library)
-                presentAlert(title: "AniList Sync", message: "Synced \(count) anime entries into your library.")
+                presentAlert(title: "Import Complete", message: "Synced \(count) anime entries from AniList.")
             } catch {
-                presentAlert(title: "AniList Sync", message: error.localizedDescription)
+                presentAlert(title: "Import Failed", message: error.localizedDescription)
             }
         }
     }
 
-    private func startAniListSignIn() {
-        isSigningIn = true
-        let session = ASWebAuthenticationSession(
-            url: tracking.authenticationURL,
-            callbackURLScheme: AniListTracker.callbackScheme
-        ) { callbackURL, error in
-            Task { @MainActor in
-                authSession = nil
-                isSigningIn = false
-                if let callbackURL {
-                    do {
-                        try await tracking.completeSignIn(callbackURL: callbackURL)
-                    } catch {
-                        presentAlert(title: "AniList Sign-In", message: error.localizedDescription)
-                    }
-                } else if let error, !Self.isCancellation(error) {
-                    presentAlert(title: "AniList Sign-In", message: error.localizedDescription)
-                }
-            }
-        }
-        authSession = session
-        session.presentationContextProvider = AuthPresentationShim.shared
-        session.start()
-    }
-
-    private func startMALSignIn() {
-        isSigningInMAL = true
-        Task {
-            let url = await tracking.malAuthenticationURL()
-            await MainActor.run {
-                let session = ASWebAuthenticationSession(
-                    url: url,
-                    callbackURLScheme: MyAnimeListTracker.callbackScheme
-                ) { callbackURL, error in
-                    Task { @MainActor in
-                        authSession = nil
-                        isSigningInMAL = false
-                        if let callbackURL {
-                            do {
-                                try await tracking.completeMALSignIn(callbackURL: callbackURL)
-                            } catch {
-                                presentAlert(title: "MyAnimeList Sign-In", message: error.localizedDescription)
-                            }
-                        } else if let error, !Self.isCancellation(error) {
-                            presentAlert(title: "MyAnimeList Sign-In", message: error.localizedDescription)
-                        }
-                    }
-                }
-                authSession = session
-                session.presentationContextProvider = AuthPresentationShim.shared
-                session.start()
-            }
-        }
-    }
-
-    private static func isCancellation(_ error: Error) -> Bool {
-        let nsError = error as NSError
-        if nsError.code == 1, nsError.domain.contains("ASWebAuthentication") {
-            return true
-        }
-        return nsError.localizedDescription.lowercased().contains("cancel")
+    private func presentAlert(title: String, message: String) {
+        alertTitle = title
+        alertMessage = message
+        showAlert = true
     }
 }
 
@@ -408,6 +472,8 @@ struct SettingsView: View {
     SettingsView()
         .environment(LibraryStore())
         .environment(TrackingStore())
-        .environment(ExtensionStore())
+        .environment(RepoStore())
+        .environment(JVMExtensionHost())
+        .environment(DownloadManager())
         .environment(HistoryStore())
 }

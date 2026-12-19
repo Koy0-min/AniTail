@@ -2,17 +2,15 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Portable JSON backup format (inspired by Aidoku's `BackupManager`).
+/// Portable JSON backup format for AniTail library, watch history, and extension repos.
 struct AnimetailBackup: Codable {
     let schemaVersion: Int
     let exportedAt: Date
     let library: [LibraryEntry]
     let history: [WatchHistoryItem]
-    let extensionManifestURLs: [String]
+    let repoURLs: [String]
 }
 
-/// SwiftUI `FileDocument` wrapper for exporting/importing `.json` backups via
-/// the native iOS Files sheet.
 struct AnimetailBackupDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }
 
@@ -45,14 +43,14 @@ enum BackupManager {
     static func createBackup(
         library: LibraryStore,
         history: HistoryStore,
-        extensions: ExtensionStore
+        repoStore: RepoStore
     ) -> AnimetailBackup {
         AnimetailBackup(
-            schemaVersion: 1,
+            schemaVersion: 2,
             exportedAt: Date(),
             library: library.entries,
             history: history.items,
-            extensionManifestURLs: extensions.modules.map(\.manifestURL)
+            repoURLs: repoStore.repos.map(\.url)
         )
     }
 
@@ -61,7 +59,7 @@ enum BackupManager {
         from fileURL: URL,
         library: LibraryStore,
         history: HistoryStore,
-        extensions: ExtensionStore
+        repoStore: RepoStore
     ) async throws -> String {
         let accessed = fileURL.startAccessingSecurityScopedResource()
         defer {
@@ -76,15 +74,15 @@ enum BackupManager {
         library.mergeFromBackup(backup.library)
         history.replaceAll(with: backup.history)
 
-        var installedModules = 0
-        for manifestURL in backup.extensionManifestURLs {
-            if !extensions.modules.contains(where: { $0.manifestURL == manifestURL }) {
-                if (try? await extensions.install(manifestURLString: manifestURL)) != nil {
-                    installedModules += 1
+        var addedRepos = 0
+        for url in backup.repoURLs {
+            if !repoStore.repos.contains(where: { $0.url == url }) {
+                if (try? await repoStore.addRepo(urlString: url)) != nil {
+                    addedRepos += 1
                 }
             }
         }
 
-        return "Restored \(backup.library.count) library entries, \(backup.history.count) history items, and \(installedModules) extension(s)."
+        return "Restored \(backup.library.count) library entries, \(backup.history.count) history items, and \(addedRepos) repo(s)."
     }
 }

@@ -3,7 +3,6 @@ import SwiftUI
 /// Persistent download queue and offline episode library (Aidoku-inspired).
 struct DownloadsView: View {
     @Environment(DownloadManager.self) private var downloads
-    @Environment(ExtensionStore.self) private var extensions
 
     @State private var offlinePlayback: PlaybackSession?
 
@@ -27,8 +26,7 @@ struct DownloadsView: View {
                         Label("No downloads yet", systemImage: "arrow.down.circle")
                     } description: {
                         Text(
-                            "Long-press any episode on an anime's detail page (with an active JS extension) "
-                                + "to download it for offline playback."
+                            "Long-press any episode on an anime's detail page to download it for offline playback."
                         )
                     }
                 } else {
@@ -152,21 +150,13 @@ struct DownloadsView: View {
             )
             let episode = ExtensionEpisode(number: item.episodeNumber, href: item.episodeHref)
             let localSource = StreamSource(url: localURL, headers: [:], quality: "Offline")
-            let fallbackModule = extensions.activeModule ?? ExtensionModule(
-                manifestURL: "offline",
-                sourceName: "Offline",
-                scriptUrl: "",
-                asyncJS: false,
-                softsub: false,
-                scriptSource: "",
-                installedAt: Date()
-            )
             offlinePlayback = PlaybackSession(
                 anime: anime,
                 episode: episode,
                 allEpisodes: [episode],
                 sources: [localSource],
-                module: fallbackModule
+                sourceId: nil,
+                sourceName: "Offline"
             )
         case .queued, .downloading:
             break
@@ -177,5 +167,4 @@ struct DownloadsView: View {
 #Preview {
     DownloadsView()
         .environment(DownloadManager())
-        .environment(ExtensionStore())
 }

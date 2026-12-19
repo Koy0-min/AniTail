@@ -37,13 +37,13 @@ final class MangaLibraryStore {
         entry(moduleId: moduleId, href: href) != nil
     }
 
-    func toggleSave(result: ExtensionSearchResult, module: ExtensionModule) {
-        if let existing = entry(moduleId: module.id, href: result.href) {
+    func toggleSave(result: ExtensionSearchResult, sourceId: String, sourceName: String) {
+        if let existing = entry(moduleId: sourceId, href: result.href) {
             remove(existing.id)
         } else {
             let item = SavedManga(
-                moduleId: module.id,
-                sourceName: module.sourceName,
+                moduleId: sourceId,
+                sourceName: sourceName,
                 title: result.title,
                 href: result.href,
                 coverImageURL: result.imageURL,
@@ -59,18 +59,19 @@ final class MangaLibraryStore {
 
     func markChapterRead(
         result: ExtensionSearchResult,
-        module: ExtensionModule,
+        sourceId: String,
+        sourceName: String,
         chapter: MangaChapter
     ) {
-        let key = "\(module.id)::\(result.href)"
+        let key = "\(sourceId)::\(result.href)"
         if let idx = entries.firstIndex(where: { $0.id == key }) {
             entries[idx].readChapterHrefs.insert(chapter.href)
             entries[idx].lastReadChapterNumber = chapter.number
             entries[idx].lastReadChapterHref = chapter.href
         } else {
             let item = SavedManga(
-                moduleId: module.id,
-                sourceName: module.sourceName,
+                moduleId: sourceId,
+                sourceName: sourceName,
                 title: result.title,
                 href: result.href,
                 coverImageURL: result.imageURL,

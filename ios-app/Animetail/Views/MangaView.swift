@@ -1,37 +1,19 @@
 import SwiftUI
 
-/// Browse and search manga directly through installed JS extensions, or open
-/// saved manga from the local manga library.
+/// Android Animetail / Tachiyomi-style Manga tab powered by on-device `.jar`
+/// manga extensions (`JVMExtensionHost`) plus the saved manga library.
 struct MangaView: View {
     enum TabMode: String, CaseIterable, Identifiable {
-        case browse = "Browse"
-        case saved = "Saved"
+        case browse = "Sources"
+        case saved = "Library"
         var id: String { rawValue }
     }
 
-    @Environment(ExtensionStore.self) private var extensions
+    @Environment(JVMExtensionHost.self) private var jvmHost
     @Environment(MangaLibraryStore.self) private var mangaLibrary
 
     @State private var mode: TabMode = .browse
-    @State private var selectedModuleId: String?
-    @State private var searchText = ""
-    @State private var results: [ExtensionSearchResult] = []
-    @State private var isLoading = false
-    @State private var errorMessage: String?
     @State private var showExtensionsSheet = false
-
-    private var selectedModule: ExtensionModule? {
-        if let selectedModuleId,
-           let match = extensions.modules.first(where: { $0.id == selectedModuleId }) {
-            return match
-        }
-        return extensions.modules.first(where: {
-            ($0.type?.lowercased().contains("manga") == true)
-                || ($0.streamType?.lowercased().contains("manga") == true)
-        }) ?? extensions.activeModule
-    }
-
-    private let columns = [GridItem(.adaptive(minimum: 112), spacing: 12)]
 
     var body: some View {
         NavigationStack {
@@ -46,22 +28,19 @@ struct MangaView: View {
                 .padding(.vertical, 8)
 
                 if mode == .browse {
-                    browseBody
+                    sourcesBody
                 } else {
                     savedBody
                 }
             }
             .navigationTitle("Manga")
-            .searchable(
-                text: $searchText,
-                prompt: selectedModule.map { "Search \($0.sourceName)…" } ?? "Search manga…"
-            )
-            .onSubmit(of: .search) {
-                Task { await runSearch() }
-            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    sourceMenu
+                    Button {
+                        showExtensionsSheet = true
+                    } label: {
+                        Image(systemName: "puzzlepiece.extension")
+                    }
                 }
             }
             .sheet(isPresented: $showExtensionsSheet) {
@@ -74,116 +53,48 @@ struct MangaView: View {
                         }
                 }
             }
-            .task(id: selectedModule?.id) {
-                if mode == .browse {
-                    await loadBrowse()
-                }
-            }
-            .onChange(of: searchText) { _, newValue in
-                if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && mode == .browse {
-                    Task { await loadBrowse() }
-                }
-            }
         }
     }
 
-    // MARK: - Source Picker
-
     @ViewBuilder
-    private var sourceMenu: some View {
-        Menu {
-            if !extensions.modules.isEmpty {
-                Section("Installed Extensions") {
-                    ForEach(extensions.modules) { module in
-                        Button {
-                            selectedModuleId = module.id
+    private var sourcesBody: some View {
+        if jvmHost.allMangaSources.isEmpty {
+            ContentUnavailableView {
+                Label("No manga extensions installed", systemImage: "book.closed")
+            } description: {
+                Text("Add a Tachiyomi/Mihon index.min.json repo in Extensions to install on-device .jar manga sources.")
+            } actions: {
+                Button("Open Extensions") {
+                    showExtensionsSheet = true
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        } else {
+            List {
+                Section("Installed Manga Sources (\(jvmHost.allMangaSources.count))") {
+                    ForEach(jvmHost.allMangaSources) { source in
+                        NavigationLink {
+                            JVMExtensionBrowseView(source: source)
                         } label: {
-                            HStack {
-                                Text(module.sourceName)
-                                if selectedModule?.id == module.id {
-                                    Image(systemName: "checkmark")
+                            HStack(spacing: 12) {
+                                Image(systemName: "book.closed.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(Theme.brand)
+                                    .frame(width: 32)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(source.name)
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("\(source.lang.uppercased()) · On-Device JAR")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
                                 }
                             }
                         }
                     }
                 }
             }
-            Button {
-                showExtensionsSheet = true
-            } label: {
-                Label("Manage Extensions…", systemImage: "puzzlepiece.extension")
-            }
-        } label: {
-            Label(selectedModule?.sourceName ?? "Sources", systemImage: "puzzlepiece.extension")
         }
     }
-
-    // MARK: - Browse via Extension
-
-    @ViewBuilder
-    private var browseBody: some View {
-        if let module = selectedModule {
-            if isLoading && results.isEmpty {
-                ProgressView("Loading from \(module.sourceName)…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let errorMessage, results.isEmpty {
-                ContentUnavailableView {
-                    Label("Could not load manga", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(errorMessage)
-                } actions: {
-                    Button("Retry") {
-                        Task { await searchText.isEmpty ? loadBrowse() : runSearch() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-            } else if results.isEmpty {
-                ContentUnavailableView {
-                    Label("No manga found", systemImage: "book.closed")
-                } description: {
-                    Text("Use the search bar above to search \(module.sourceName).")
-                }
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 14) {
-                        ForEach(results) { item in
-                            NavigationLink {
-                                MangaDetailView(manga: item, module: module)
-                            } label: {
-                                mangaCard(
-                                    title: item.title,
-                                    imageURL: item.imageURL,
-                                    headers: module.baseUrl.map { ["Referer": $0] } ?? [:]
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding()
-                }
-                .refreshable {
-                    if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        await loadBrowse()
-                    } else {
-                        await runSearch()
-                    }
-                }
-            }
-        } else {
-            ContentUnavailableView {
-                Label("No extensions installed", systemImage: "puzzlepiece.extension")
-            } description: {
-                Text("Install a manga JS extension to browse and read manga directly in Animetail.")
-            } actions: {
-                Button("Add Extension") {
-                    showExtensionsSheet = true
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        }
-    }
-
-    // MARK: - Saved Manga Library
 
     @ViewBuilder
     private var savedBody: some View {
@@ -191,26 +102,29 @@ struct MangaView: View {
             ContentUnavailableView {
                 Label("No saved manga", systemImage: "books.vertical")
             } description: {
-                Text("Browse an extension and save manga to track your read chapters here.")
+                Text("Manga you read from your installed extensions appear here with your read progress.")
             }
         } else {
             List {
                 ForEach(mangaLibrary.entries) { entry in
-                    if let module = extensions.modules.first(where: { $0.id == entry.moduleId }) {
+                    if let source = jvmHost.allMangaSources.first(where: { $0.id == entry.moduleId }) {
                         NavigationLink {
-                            MangaDetailView(
-                                manga: ExtensionSearchResult(
+                            JVMMangaDetailView(
+                                source: source,
+                                manga: JVMMediaItem(
+                                    url: entry.href,
                                     title: entry.title,
-                                    image: entry.coverImageURL?.absoluteString,
-                                    href: entry.href
-                                ),
-                                module: module
+                                    thumbnailUrl: entry.coverImageURL?.absoluteString,
+                                    author: nil,
+                                    description: nil,
+                                    genre: nil
+                                )
                             )
                         } label: {
-                            savedRow(entry, headers: module.baseUrl.map { ["Referer": $0] } ?? [:])
+                            savedRow(entry)
                         }
                     } else {
-                        savedRow(entry, headers: [:])
+                        savedRow(entry)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -223,9 +137,9 @@ struct MangaView: View {
         }
     }
 
-    private func savedRow(_ entry: SavedManga, headers: [String: String]) -> some View {
+    private func savedRow(_ entry: SavedManga) -> some View {
         HStack(spacing: 12) {
-            HeaderAsyncImage(url: entry.coverImageURL, headers: headers, contentMode: .fill)
+            HeaderAsyncImage(url: entry.coverImageURL, headers: [:], contentMode: .fill)
                 .frame(width: 48, height: 70)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 
@@ -245,64 +159,10 @@ struct MangaView: View {
             }
         }
     }
-
-    private func mangaCard(title: String, imageURL: URL?, headers: [String: String]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HeaderAsyncImage(url: imageURL, headers: headers, contentMode: .fill)
-                .frame(height: 165)
-                .frame(maxWidth: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(.quaternary)
-                )
-
-            Text(title)
-                .font(.caption.weight(.medium))
-                .lineLimit(2)
-                .foregroundStyle(.primary)
-        }
-    }
-
-    // MARK: - Loading
-
-    private func loadBrowse() async {
-        guard let module = selectedModule else {
-            results = []
-            return
-        }
-        isLoading = true
-        errorMessage = nil
-        defer { isLoading = false }
-        do {
-            results = try await extensions.browse(using: module)
-        } catch {
-            errorMessage = error.localizedDescription
-            results = []
-        }
-    }
-
-    private func runSearch() async {
-        guard let module = selectedModule else { return }
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else {
-            await loadBrowse()
-            return
-        }
-        isLoading = true
-        errorMessage = nil
-        defer { isLoading = false }
-        do {
-            results = try await extensions.search(keyword: query, using: module)
-        } catch {
-            errorMessage = error.localizedDescription
-            results = []
-        }
-    }
 }
 
 #Preview {
     MangaView()
-        .environment(ExtensionStore())
+        .environment(JVMExtensionHost())
         .environment(MangaLibraryStore())
 }

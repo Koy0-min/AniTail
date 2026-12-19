@@ -5,23 +5,20 @@ struct RootView: View {
 
     var body: some View {
         TabView {
+            LibraryView()
+                .tabItem { Label("Library", systemImage: "books.vertical.fill") }
+
             HomeView()
-                .tabItem { Label("Home", systemImage: "house.fill") }
+                .tabItem { Label("Discover", systemImage: "sparkles.tv.fill") }
 
             MangaView()
                 .tabItem { Label("Manga", systemImage: "book.fill") }
 
             SearchView()
-                .tabItem { Label("Search", systemImage: "magnifyingglass") }
-
-            LibraryView()
-                .tabItem { Label("Library", systemImage: "books.vertical.fill") }
-
-            DownloadsView()
-                .tabItem { Label("Downloads", systemImage: "arrow.down.circle.fill") }
+                .tabItem { Label("Browse", systemImage: "safari.fill") }
 
             SettingsView()
-                .tabItem { Label("Settings", systemImage: "gearshape.fill") }
+                .tabItem { Label("More", systemImage: "ellipsis.circle.fill") }
         }
         .preferredColorScheme(appearanceMode.colorScheme)
     }
@@ -32,7 +29,6 @@ struct RootView: View {
         .environment(LibraryStore())
         .environment(MangaLibraryStore())
         .environment(TrackingStore())
-        .environment(ExtensionStore())
         .environment(RepoStore())
         .environment(JVMExtensionHost())
         .environment(SuwayomiBridgeClient())

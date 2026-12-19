@@ -97,6 +97,6 @@ struct HistoryView: View {
             .environment(HistoryStore())
             .environment(LibraryStore())
             .environment(TrackingStore())
-            .environment(ExtensionStore())
+            .environment(JVMExtensionHost())
     }
 }

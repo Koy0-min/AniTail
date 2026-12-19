@@ -9,30 +9,46 @@ struct PlaybackSession: Identifiable {
     let episode: ExtensionEpisode
     let allEpisodes: [ExtensionEpisode]
     let sources: [StreamSource]
-    let module: ExtensionModule
+    let sourceId: String?
+    let sourceName: String
 }
 
-/// Native AVPlayer screen supporting HLS/MP4 streams with custom HTTP headers,
-/// external WebVTT/SRT softsub overlay, resume from Watch History, playback speed,
-/// +85s OP skip, next/previous episode, and automatic Library + Tracker syncing.
+/// Android Aniyomi / mpv-style fullscreen video player with auto-hiding HUD,
+/// double-tap ±10s seek, lock screen, quality/server switcher, configurable
+/// Skip OP (+85s), speed control, aspect resize, softsub overlay, and
+/// Prev/Next episode resolution through `JVMExtensionHost`.
 struct VideoPlayerView: View {
     let initialSession: PlaybackSession
 
     @Environment(\.dismiss) private var dismiss
     @Environment(LibraryStore.self) private var library
     @Environment(TrackingStore.self) private var tracking
-    @Environment(ExtensionStore.self) private var extensions
+    @Environment(JVMExtensionHost.self) private var jvmHost
     @Environment(HistoryStore.self) private var history
+
+    @AppStorage("playerDefaultSpeed") private var defaultSpeed: Double = 1.0
+    @AppStorage("playerSkipSeconds") private var skipSeconds: Int = 85
+    @AppStorage("playerAutoNext") private var autoNext: Bool = true
+    @AppStorage("playerSubtitleSize") private var subtitleSize: Double = 18
 
     @State private var currentEpisode: ExtensionEpisode
     @State private var currentSources: [StreamSource]
     @State private var selectedSourceIndex = 0
     @State private var player: AVPlayer?
+    @State private var isPlaying = true
     @State private var playbackRate: Float = 1.0
+    @State private var currentTime: Double = 0
+    @State private var duration: Double = 0
+    @State private var isScrubbing = false
+    @State private var showHUD = true
+    @State private var isLocked = false
+    @State private var fillAspect = false
+    @State private var seekFeedback: String?
     @State private var isLoadingNext = false
     @State private var errorMessage: String?
     @State private var hasMarkedWatched = false
     @State private var timeObserverToken: Any?
+    @State private var hideHUDTask: Task<Void, Never>?
 
     // Softsub state
     @State private var subtitleCues: [SubtitleCue] = []
@@ -61,338 +77,562 @@ struct VideoPlayerView: View {
         return idx + 1 < initialSession.allEpisodes.count
     }
 
+    private var activeSource: StreamSource? {
+        guard currentSources.indices.contains(selectedSourceIndex) else { return currentSources.first }
+        return currentSources[selectedSourceIndex]
+    }
+
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
+        ZStack {
+            Color.black.ignoresSafeArea()
 
-                if let player {
-                    VideoPlayer(player: player)
-                        .ignoresSafeArea(edges: .bottom)
-                        .overlay(alignment: .bottom) {
-                            if subtitlesEnabled, let text = activeSubtitleText, !text.isEmpty {
-                                Text(text)
-                                    .font(.callout.weight(.semibold))
-                                    .multilineTextAlignment(.center)
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(.black.opacity(0.72))
-                                    )
-                                    .padding(.horizontal, 20)
-                                    .padding(.bottom, 54)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                } else if isLoadingNext {
-                    ProgressView("Loading episode \(currentEpisode.displayNumber)…")
-                        .tint(.white)
-                        .foregroundStyle(.white)
-                } else if let errorMessage {
-                    ContentUnavailableView {
-                        Label("Playback error", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(errorMessage)
-                    } actions: {
-                        Button("Retry") {
-                            loadCurrentSource()
-                        }
+            if let player {
+                PlayerLayerView(player: player, fillAspect: fillAspect)
+                    .ignoresSafeArea()
+            } else if let errorMessage {
+                ContentUnavailableView {
+                    Label("Playback Error", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(errorMessage)
+                } actions: {
+                    Button("Close") { dismiss() }
                         .buttonStyle(.borderedProminent)
-                    }
+                }
+                .preferredColorScheme(.dark)
+            } else {
+                ProgressView("Loading stream…")
+                    .tint(.white)
                     .foregroundStyle(.white)
-                }
             }
-            .safeAreaInset(edge: .bottom) {
-                controlsBar
-            }
-            .navigationTitle("\(initialSession.anime.title) · Ep \(currentEpisode.displayNumber)")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") {
-                        saveCurrentProgress()
-                        cleanupPlayer()
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
-                        if !subtitleCues.isEmpty {
-                            Button {
-                                subtitlesEnabled.toggle()
-                            } label: {
-                                Image(systemName: subtitlesEnabled ? "captions.bubble.fill" : "captions.bubble")
-                            }
-                        }
 
-                        if currentSources.count > 1 {
-                            Menu {
-                                ForEach(Array(currentSources.enumerated()), id: \.offset) { idx, source in
-                                    Button {
-                                        selectedSourceIndex = idx
-                                        loadCurrentSource()
-                                    } label: {
-                                        HStack {
-                                            Text(source.quality ?? "Source \(idx + 1)")
-                                            if idx == selectedSourceIndex {
-                                                Image(systemName: "checkmark")
-                                            }
-                                        }
-                                    }
-                                }
-                            } label: {
-                                Label("Source", systemImage: "tv.and.mediabox")
-                            }
-                        }
-                    }
+            // Gesture zones: left double-tap (-10s), center tap (toggle HUD), right double-tap (+10s)
+            if !isLocked {
+                HStack(spacing: 0) {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) { seek(by: -10, label: "-10s") }
+                        .onTapGesture(count: 1) { toggleHUD() }
+
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 1) { toggleHUD() }
+
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) { seek(by: 10, label: "+10s") }
+                        .onTapGesture(count: 1) { toggleHUD() }
+                }
+                .ignoresSafeArea()
+            } else {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { toggleHUD() }
+                    .ignoresSafeArea()
+            }
+
+            // Softsub overlay
+            if subtitlesEnabled, let activeSubtitleText, !activeSubtitleText.isEmpty {
+                VStack {
+                    Spacer()
+                    Text(activeSubtitleText)
+                        .font(.system(size: subtitleSize, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
+                        .padding(.bottom, showHUD ? 116 : 28)
+                        .padding(.horizontal, 24)
+                }
+                .allowsHitTesting(false)
+            }
+
+            // Double-tap seek feedback pill
+            if let seekFeedback {
+                Text(seekFeedback)
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.75), in: Capsule())
+                    .transition(.opacity)
+            }
+
+            if isLoadingNext {
+                ProgressView("Loading episode…")
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            }
+
+            if showHUD {
+                if isLocked {
+                    lockedHUD
+                } else {
+                    fullHUD
                 }
             }
-            .onAppear {
-                configureAudioSession()
-                loadCurrentSource()
-            }
-            .onDisappear {
-                saveCurrentProgress()
-                cleanupPlayer()
-            }
+        }
+        .statusBarHidden(!showHUD)
+        .persistentSystemOverlays(showHUD ? .automatic : .hidden)
+        .task {
+            playbackRate = Float(defaultSpeed)
+            configureAudioSession()
+            await loadActiveSource()
+            scheduleHUDHide()
+        }
+        .onDisappear {
+            saveWatchProgress()
+            tearDownPlayer()
         }
     }
 
-    // MARK: - Controls bar
+    // MARK: - HUD (Android Aniyomi / mpv style)
 
-    private var controlsBar: some View {
-        HStack(spacing: 14) {
-            Button {
-                switchEpisode(offset: -1)
-            } label: {
-                Image(systemName: "backward.end.fill")
+    private var lockedHUD: some View {
+        VStack {
+            HStack {
+                Button {
+                    isLocked = false
+                    scheduleHUDHide()
+                } label: {
+                    Label("Unlock", systemImage: "lock.open.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.black.opacity(0.7), in: Capsule())
+                }
+                Spacer()
             }
-            .disabled(!hasPreviousEpisode || isLoadingNext)
+            .padding()
+            Spacer()
+        }
+    }
 
-            Button {
-                seek(by: -10)
-            } label: {
-                Image(systemName: "gobackward.10")
+    private var fullHUD: some View {
+        VStack(spacing: 0) {
+            // Top bar
+            HStack(spacing: 12) {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.backward")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(.black.opacity(0.45), in: Circle())
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(initialSession.anime.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text("Ep \(currentEpisode.displayNumber) · \(initialSession.sourceName)")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.8))
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                if currentSources.count > 1 {
+                    Menu {
+                        ForEach(Array(currentSources.enumerated()), id: \.offset) { idx, src in
+                            Button {
+                                selectedSourceIndex = idx
+                                Task { await loadActiveSource() }
+                            } label: {
+                                HStack {
+                                    Text(src.quality ?? "Server \(idx + 1)")
+                                    if idx == selectedSourceIndex {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(activeSource?.quality ?? "Quality")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.black.opacity(0.55), in: Capsule())
+                    }
+                }
+
+                if !subtitleCues.isEmpty {
+                    Button {
+                        subtitlesEnabled.toggle()
+                        scheduleHUDHide()
+                    } label: {
+                        Image(systemName: subtitlesEnabled ? "captions.bubble.fill" : "captions.bubble")
+                            .foregroundStyle(subtitlesEnabled ? Theme.brand : .white)
+                            .frame(width: 34, height: 34)
+                            .background(.black.opacity(0.45), in: Circle())
+                    }
+                }
+
+                Button {
+                    isLocked = true
+                    showHUD = false
+                } label: {
+                    Image(systemName: "lock.fill")
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(.black.opacity(0.45), in: Circle())
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 16)
+            .background(
+                LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom)
+            )
 
-            Button {
-                seek(by: 10)
-            } label: {
-                Image(systemName: "goforward.10")
-            }
+            Spacer()
 
-            Button {
-                seek(by: 85)
-            } label: {
-                Text("+85s")
-                    .font(.caption.bold())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(.white.opacity(0.18)))
+            // Center transport controls
+            HStack(spacing: 44) {
+                Button {
+                    seek(by: -10, label: "-10s")
+                } label: {
+                    Image(systemName: "gobackward.10")
+                        .font(.system(size: 30, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+
+                Button {
+                    togglePlayPause()
+                } label: {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 36, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 68, height: 68)
+                        .background(.black.opacity(0.55), in: Circle())
+                }
+
+                Button {
+                    seek(by: 10, label: "+10s")
+                } label: {
+                    Image(systemName: "goforward.10")
+                        .font(.system(size: 30, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
             }
 
             Spacer()
 
-            Menu {
-                ForEach(rates, id: \.self) { rate in
-                    Button {
-                        playbackRate = rate
-                        player?.rate = rate
-                    } label: {
-                        HStack {
-                            Text(String(format: "%.2gx", rate))
-                            if rate == playbackRate {
-                                Image(systemName: "checkmark")
+            // Bottom scrubber + Android Aniyomi controls
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    Text(formatTime(currentTime))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.white)
+                        .frame(width: 48, alignment: .leading)
+
+                    Slider(
+                        value: Binding(
+                            get: { duration > 0 ? min(currentTime, duration) : 0 },
+                            set: { newVal in
+                                currentTime = newVal
+                                isScrubbing = true
                             }
+                        ),
+                        in: 0...max(duration, 1),
+                        onEditingChanged: { editing in
+                            isScrubbing = editing
+                            if !editing {
+                                player?.seek(to: CMTime(seconds: currentTime, preferredTimescale: 600))
+                                scheduleHUDHide()
+                            }
+                        }
+                    )
+                    .tint(Theme.brand)
+
+                    Text(formatTime(duration))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.white)
+                        .frame(width: 48, alignment: .trailing)
+                }
+
+                HStack(spacing: 12) {
+                    Button {
+                        seek(by: Double(skipSeconds), label: "+\(skipSeconds)s OP")
+                    } label: {
+                        Label("+\(skipSeconds)s", systemImage: "forward.frame.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Theme.brand.opacity(0.85), in: Capsule())
+                    }
+
+                    Menu {
+                        ForEach(rates, id: \.self) { rate in
+                            Button("\(String(format: "%.2g", rate))x") {
+                                playbackRate = rate
+                                if isPlaying { player?.rate = rate }
+                            }
+                        }
+                    } label: {
+                        Text("\(String(format: "%.2g", playbackRate))x")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.white.opacity(0.18), in: Capsule())
+                    }
+
+                    Button {
+                        fillAspect.toggle()
+                        scheduleHUDHide()
+                    } label: {
+                        Image(systemName: fillAspect ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(8)
+                            .background(.white.opacity(0.18), in: Circle())
+                    }
+
+                    Spacer()
+
+                    if hasPreviousEpisode {
+                        Button {
+                            Task { await switchEpisode(offset: -1) }
+                        } label: {
+                            Image(systemName: "backward.end.fill")
+                                .font(.body)
+                                .foregroundStyle(.white)
+                                .padding(8)
+                                .background(.white.opacity(0.18), in: Circle())
+                        }
+                    }
+
+                    if hasNextEpisode {
+                        Button {
+                            Task { await switchEpisode(offset: 1) }
+                        } label: {
+                            Label("Next", systemImage: "forward.end.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(.white.opacity(0.22), in: Capsule())
                         }
                     }
                 }
-            } label: {
-                Text(String(format: "%.2gx", playbackRate))
-                    .font(.caption.bold())
             }
-
-            Button {
-                markCurrentEpisodeWatched()
-                if hasNextEpisode {
-                    switchEpisode(offset: 1)
-                }
-            } label: {
-                Image(systemName: hasNextEpisode ? "forward.end.fill" : "checkmark.circle.fill")
-            }
-            .disabled(isLoadingNext)
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, 20)
+            .background(
+                LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
+            )
         }
-        .font(.body)
-        .foregroundStyle(.white)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial.opacity(0.95))
-        .environment(\.colorScheme, .dark)
     }
 
-    // MARK: - Player lifecycle
+    // MARK: - Playback Engine
 
     private func configureAudioSession() {
-        #if os(iOS)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        #endif
     }
 
-    private func loadCurrentSource() {
-        cleanupPlayer()
-        hasMarkedWatched = false
-        errorMessage = nil
-        subtitleCues = []
-        activeSubtitleText = nil
-
-        guard currentSources.indices.contains(selectedSourceIndex) else {
-            errorMessage = "No playable stream URL available for this episode."
+    @MainActor
+    private func loadActiveSource() async {
+        tearDownPlayer()
+        guard let source = activeSource else {
+            errorMessage = "No playable video stream was returned for this episode."
             return
         }
 
-        let source = currentSources[selectedSourceIndex]
-        var options: [String: Any] = [:]
-        if !source.headers.isEmpty && !source.url.isFileURL {
-            options["AVURLAssetHTTPHeaderFieldsKey"] = source.headers
-        }
+        let options: [String: Any] = source.headers.isEmpty
+            ? [:]
+            : ["AVURLAssetHTTPHeaderFieldsKey": source.headers]
         let asset = AVURLAsset(url: source.url, options: options)
         let item = AVPlayerItem(asset: asset)
-        let avPlayer = AVPlayer(playerItem: item)
-        player = avPlayer
+        let newPlayer = AVPlayer(playerItem: item)
+        self.player = newPlayer
 
-        // Resume from Watch History if available.
-        if let savedSeconds = history.savedPosition(
-            animeId: initialSession.anime.id,
-            episodeHref: currentEpisode.href
-        ) {
-            avPlayer.seek(to: CMTime(seconds: savedSeconds, preferredTimescale: 600))
+        if let saved = history.resumePosition(animeId: initialSession.anime.id, episodeNumber: currentEpisode.number),
+           saved > 10 {
+            await newPlayer.seek(to: CMTime(seconds: saved, preferredTimescale: 600))
         }
 
-        // Load external WebVTT/SRT softsubs if provided by the extension.
+        newPlayer.play()
+        newPlayer.rate = playbackRate
+        isPlaying = true
+
         if let subURL = source.subtitleURL {
             Task {
-                if let cues = try? await SubtitleParser.load(from: subURL, headers: source.headers) {
-                    await MainActor.run {
-                        subtitleCues = cues
-                    }
+                if let loaded = try? await SubtitleParser.load(from: subURL, headers: source.headers) {
+                    await MainActor.run { subtitleCues = loaded }
                 }
             }
+        } else {
+            subtitleCues = []
+            activeSubtitleText = nil
         }
 
-        // Periodic observer (0.25s) updates subtitles and tracks watch progress.
-        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        var lastHistoryTick: Double = 0
-        timeObserverToken = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
-            let currentSeconds = time.seconds
-            if !subtitleCues.isEmpty {
-                activeSubtitleText = SubtitleParser.activeText(in: subtitleCues, at: currentSeconds)
-            }
-
-            if let duration = avPlayer.currentItem?.duration,
-               duration.isNumeric,
-               duration.seconds > 30 {
-                if abs(currentSeconds - lastHistoryTick) >= 10 {
-                    lastHistoryTick = currentSeconds
-                    history.record(
-                        anime: initialSession.anime,
-                        episode: currentEpisode,
-                        positionSeconds: currentSeconds,
-                        durationSeconds: duration.seconds
-                    )
+        let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
+        timeObserverToken = newPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+            let secs = time.seconds
+            guard secs.isFinite else { return }
+            if !isScrubbing { currentTime = secs }
+            if let dur = newPlayer.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
+                duration = dur
+                if !hasMarkedWatched && secs / dur >= 0.85 {
+                    hasMarkedWatched = true
+                    markEpisodeWatched()
                 }
-                if !hasMarkedWatched && (currentSeconds / duration.seconds) >= 0.85 {
-                    markCurrentEpisodeWatched()
+                if autoNext && hasNextEpisode && secs >= dur - 0.5 {
+                    Task { await switchEpisode(offset: 1) }
                 }
             }
-        }
-
-        avPlayer.play()
-        if playbackRate != 1.0 {
-            avPlayer.rate = playbackRate
+            if subtitlesEnabled && !subtitleCues.isEmpty {
+                activeSubtitleText = SubtitleParser.activeText(at: secs, in: subtitleCues)
+            } else {
+                activeSubtitleText = nil
+            }
         }
     }
 
-    private func saveCurrentProgress() {
-        guard let player,
-              let duration = player.currentItem?.duration,
-              duration.isNumeric,
-              duration.seconds > 10
-        else { return }
+    private func togglePlayPause() {
+        guard let player else { return }
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.play()
+            player.rate = playbackRate
+            isPlaying = true
+        }
+        scheduleHUDHide()
+    }
+
+    private func seek(by seconds: Double, label: String) {
+        guard let player else { return }
+        let target = max(0, min(currentTime + seconds, duration > 0 ? duration : currentTime + seconds))
+        currentTime = target
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        withAnimation(.easeInOut(duration: 0.15)) { seekFeedback = label }
+        Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.2)) { seekFeedback = nil }
+            }
+        }
+        scheduleHUDHide()
+    }
+
+    private func toggleHUD() {
+        withAnimation(.easeInOut(duration: 0.2)) { showHUD.toggle() }
+        if showHUD { scheduleHUDHide() }
+    }
+
+    private func scheduleHUDHide() {
+        hideHUDTask?.cancel()
+        hideHUDTask = Task {
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if isPlaying && !isScrubbing {
+                    withAnimation(.easeInOut(duration: 0.25)) { showHUD = false }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func switchEpisode(offset: Int) async {
+        guard let idx = currentEpisodeIndex else { return }
+        let nextIdx = idx + offset
+        guard initialSession.allEpisodes.indices.contains(nextIdx) else { return }
+        saveWatchProgress()
+        let nextEp = initialSession.allEpisodes[nextIdx]
+
+        guard let sourceId = initialSession.sourceId else { return }
+        isLoadingNext = true
+        defer { isLoadingNext = false }
+
+        do {
+            let jvmEp = JVMEpisodeItem(
+                url: nextEp.href,
+                name: nextEp.title ?? "Episode \(nextEp.displayNumber)",
+                episodeNumber: nextEp.number,
+                dateUpload: 0,
+                scanlator: nil
+            )
+            let resolved = try await jvmHost.getVideoList(sourceId: sourceId, episode: jvmEp)
+            guard !resolved.isEmpty else { return }
+            currentEpisode = nextEp
+            currentSources = resolved
+            selectedSourceIndex = 0
+            hasMarkedWatched = false
+            await loadActiveSource()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func markEpisodeWatched() {
+        let epInt = max(1, currentEpisode.integerNumber)
+        library.setProgress(for: initialSession.anime, progress: epInt)
+        Task {
+            await tracking.syncProgress(animeId: initialSession.anime.id, progress: epInt)
+        }
+    }
+
+    private func saveWatchProgress() {
+        guard currentTime > 3 else { return }
         history.record(
             anime: initialSession.anime,
-            episode: currentEpisode,
-            positionSeconds: player.currentTime().seconds,
-            durationSeconds: duration.seconds
+            episodeNumber: currentEpisode.number,
+            positionSeconds: currentTime,
+            durationSeconds: duration
         )
     }
 
-    private func cleanupPlayer() {
+    private func tearDownPlayer() {
+        hideHUDTask?.cancel()
         if let token = timeObserverToken, let player {
             player.removeTimeObserver(token)
+            timeObserverToken = nil
         }
-        timeObserverToken = nil
         player?.pause()
         player = nil
     }
 
-    private func seek(by seconds: Double) {
-        guard let player else { return }
-        let current = player.currentTime().seconds
-        let target = max(0, current + seconds)
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+    private func formatTime(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let total = Int(seconds)
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
+        return String(format: "%d:%02d", m, s)
+    }
+}
+
+private struct PlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+    let fillAspect: Bool
+
+    func makeUIView(context: Context) -> PlayerContainerUIView {
+        let v = PlayerContainerUIView()
+        v.playerLayer.player = player
+        v.playerLayer.videoGravity = fillAspect ? .resizeAspectFill : .resizeAspect
+        return v
     }
 
-    private func switchEpisode(offset: Int) {
-        guard let idx = currentEpisodeIndex else { return }
-        let nextIdx = idx + offset
-        guard initialSession.allEpisodes.indices.contains(nextIdx) else { return }
-
-        saveCurrentProgress()
-        let targetEpisode = initialSession.allEpisodes[nextIdx]
-        cleanupPlayer()
-        currentEpisode = targetEpisode
-        isLoadingNext = true
-        errorMessage = nil
-
-        Task {
-            defer { isLoadingNext = false }
-            do {
-                let streams = try await extensions.resolveStreams(
-                    for: targetEpisode.href,
-                    using: initialSession.module
-                )
-                currentSources = streams
-                selectedSourceIndex = 0
-                loadCurrentSource()
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
+    func updateUIView(_ uiView: PlayerContainerUIView, context: Context) {
+        uiView.playerLayer.player = player
+        uiView.playerLayer.videoGravity = fillAspect ? .resizeAspectFill : .resizeAspect
     }
+}
 
-    private func markCurrentEpisodeWatched() {
-        guard !hasMarkedWatched else { return }
-        hasMarkedWatched = true
-
-        let epNum = max(1, currentEpisode.integerNumber)
-        if !library.isInLibrary(initialSession.anime.id) {
-            library.add(initialSession.anime, status: .watching)
-        }
-        if let existing = library.entry(for: initialSession.anime.id) {
-            if existing.status == .planning {
-                library.setStatus(initialSession.anime.id, .watching)
-            }
-            if epNum > existing.episodesWatched {
-                library.setEpisodesWatched(initialSession.anime.id, epNum)
-            }
-            if let updated = library.entry(for: initialSession.anime.id) {
-                Task { await tracking.sync(updated) }
-            }
-        }
-    }
+private final class PlayerContainerUIView: UIView {
+    override static var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }

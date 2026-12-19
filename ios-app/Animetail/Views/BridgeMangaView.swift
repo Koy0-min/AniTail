@@ -181,15 +181,6 @@ struct BridgeMangaDetailView: View {
                     href: "bridge::\(manga.id)::\(ch.index)",
                     title: ch.name
                 )
-                let bridgeModule = ExtensionModule(
-                    manifestURL: "bridge::\(sourceName)",
-                    sourceName: sourceName,
-                    scriptUrl: "",
-                    asyncJS: false,
-                    softsub: false,
-                    scriptSource: "",
-                    installedAt: Date()
-                )
                 let searchResult = ExtensionSearchResult(
                     title: manga.title,
                     image: bridge.absoluteURL(path: manga.thumbnailUrl)?.absoluteString,
@@ -197,7 +188,8 @@ struct BridgeMangaDetailView: View {
                 )
                 readerSession = MangaReaderSession(
                     manga: searchResult,
-                    module: bridgeModule,
+                    sourceId: nil,
+                    sourceName: sourceName,
                     chapter: mappedChapter,
                     allChapters: [mappedChapter],
                     pages: pages
