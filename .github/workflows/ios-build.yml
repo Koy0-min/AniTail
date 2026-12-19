@@ -41,9 +41,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios-app/ThirdParty/OpenJDK
-          key: openjdk-mobile-ios-arm64-zero-v4
+          key: openjdk-mobile-ios-arm64-zero-v5
           restore-keys: |
-            openjdk-mobile-ios-arm64-zero-v4
+            openjdk-mobile-ios-arm64-zero-v5
 
       - name: Install OpenJDK build dependencies (on cache miss)
         if: steps.cache-jdk.outputs.cache-hit != 'true'
@@ -202,8 +202,62 @@ jobs:
           JDK_DIR="build/ios-aarch64-zero-release/jdk"
           [ -d "$JDK_DIR/lib" ] && cp -RL "$JDK_DIR/lib" "$OUT_DIR/java_bundle/" || true
           [ -d "$JDK_DIR/conf" ] && cp -RL "$JDK_DIR/conf" "$OUT_DIR/java_bundle/" || true
-          if [ ! -f "$OUT_DIR/java_bundle/lib/modules" ] && [ -d "$JDK_DIR/modules" ]; then
-            cp -RL "$JDK_DIR/modules" "$OUT_DIR/java_bundle/"
+
+          # Pack runtime modules into a SINGLE lib/modules jimage file (instead of ~30,000 exploded .class files)
+          # so LiveContainer/zsign can unzip and sign the IPA on-device without running out of memory.
+          if [ ! -s "$OUT_DIR/java_bundle/lib/modules" ]; then
+            JLINK_BIN=""
+            JMOD_BIN=""
+            for dir in "build/ios-aarch64-zero-release/buildjdk/jdk/bin" "build/ios-aarch64-zero-release/support/interim-image/bin"; do
+              if [ -x "$dir/jlink" ]; then
+                JLINK_BIN="$dir/jlink"
+                [ -x "$dir/jmod" ] && JMOD_BIN="$dir/jmod"
+                break
+              fi
+            done
+            if [ -z "$JLINK_BIN" ]; then
+              make JOBS="$(sysctl -n hw.ncpu)" CONF=ios-aarch64-zero-release interim-image
+              JLINK_BIN="build/ios-aarch64-zero-release/support/interim-image/bin/jlink"
+              [ -x "build/ios-aarch64-zero-release/support/interim-image/bin/jmod" ] && JMOD_BIN="build/ios-aarch64-zero-release/support/interim-image/bin/jmod"
+            fi
+            JLINK_DIR=$(dirname "$JLINK_BIN")
+            echo "Using jlink: $JLINK_BIN"
+
+            JMODS_DIR="$RUNNER_TEMP/ios-jmods"
+            JLINK_OUT="$RUNNER_TEMP/ios-jimage"
+            rm -rf "$JMODS_DIR" "$JLINK_OUT"
+            mkdir -p "$JMODS_DIR"
+
+            for mod_dir in "$JDK_DIR/modules"/*; do
+              [ -f "$mod_dir/module-info.class" ] || continue
+              mod=$(basename "$mod_dir")
+              if [ -n "$JMOD_BIN" ]; then
+                "$JMOD_BIN" create --target-platform ios-aarch64 --class-path "$mod_dir" "$JMODS_DIR/$mod.jmod"
+              else
+                "$JLINK_DIR/java" -m jdk.jlink/jdk.tools.jmod.Main create --target-platform ios-aarch64 --class-path "$mod_dir" "$JMODS_DIR/$mod.jmod"
+              fi
+            done
+
+            WANTED_MODS="java.base java.logging java.xml java.sql java.net.http java.naming java.prefs java.management jdk.crypto.ec jdk.unsupported jdk.charsets jdk.zipfs jdk.xml.dom"
+            ADD_MODULES=""
+            for mod in $WANTED_MODS; do
+              if [ -f "$JMODS_DIR/$mod.jmod" ]; then
+                ADD_MODULES="${ADD_MODULES:+${ADD_MODULES},}$mod"
+              fi
+            done
+            echo "Packing modules into lib/modules: $ADD_MODULES"
+
+            "$JLINK_BIN" \
+              --module-path "$JMODS_DIR" \
+              --add-modules "$ADD_MODULES" \
+              --strip-debug \
+              --no-header-files \
+              --no-man-pages \
+              --compress=zip-6 \
+              --output "$JLINK_OUT"
+
+            mkdir -p "$OUT_DIR/java_bundle/lib"
+            cp "$JLINK_OUT/lib/modules" "$OUT_DIR/java_bundle/lib/modules"
           fi
 
           # Ensure cacerts is a real file (not a broken symlink) so OkHttp trusts HTTPS sites
@@ -217,15 +271,13 @@ jobs:
           find "$OUT_DIR/java_bundle" \( -name "*.a" -o -name "*.dylib" \) -delete || true
           find "$OUT_DIR/java_bundle" -name "*.dSYM" -exec rm -rf {} + || true
 
-          # Verify java_bundle has runtime modules and TLS truststore
+          # Verify java_bundle has packed lib/modules and TLS truststore
           test -s "$OUT_DIR/java_bundle/lib/security/cacerts"
-          if [ ! -f "$OUT_DIR/java_bundle/lib/modules" ] && [ ! -d "$OUT_DIR/java_bundle/modules/java.base" ]; then
-            echo "ERROR: Neither lib/modules nor modules/java.base found in java_bundle!"
-            exit 1
-          fi
+          test -s "$OUT_DIR/java_bundle/lib/modules"
 
+          echo "java_bundle file count: $(find "$OUT_DIR/java_bundle" -type f | wc -l)"
           ls -lh "$OUT_DIR/ios-arm64/lib/"
-          ls -lh "$OUT_DIR/java_bundle/"
+          ls -lh "$OUT_DIR/java_bundle/lib/"
 
       - name: Select Xcode
         run: |
@@ -298,13 +350,27 @@ jobs:
           cp extension-host/build/libs/anitail-extension-host.jar "$APP_DIR/"
           cp -R ThirdParty/OpenJDK/java_bundle "$APP_DIR/"
 
+          # Remove Xcode 16 codeless static-framework stubs (target arm64-apple-ios100.0) that are not
+          # dynamically linked by Animetail so LiveContainer/zsign does not choke on dummy iOS 100.0 stubs.
+          DYLIBS_NEEDED=$(otool -L "$APP_DIR/Animetail")
+          echo "Dynamic libraries linked by Animetail:"
+          echo "$DYLIBS_NEEDED"
+          if [ -d "$APP_DIR/Frameworks" ]; then
+            for fw in "$APP_DIR/Frameworks"/*.framework; do
+              [ -d "$fw" ] || continue
+              fw_name=$(basename "$fw" .framework)
+              if ! echo "$DYLIBS_NEEDED" | grep -q "/${fw_name}.framework/"; then
+                echo "Removing unreferenced codeless framework stub: ${fw_name}.framework"
+                rm -rf "$fw"
+              fi
+            done
+            rmdir "$APP_DIR/Frameworks" 2>/dev/null || true
+          fi
+
           # Hard verification gate: never produce an IPA without OpenJDK + core static JNI libs + host JAR
           test -s "$APP_DIR/anitail-extension-host.jar" || { echo "ERROR: Missing anitail-extension-host.jar"; exit 1; }
           test -s "$APP_DIR/java_bundle/lib/security/cacerts" || { echo "ERROR: Missing java_bundle/lib/security/cacerts"; exit 1; }
-          if [ ! -f "$APP_DIR/java_bundle/lib/modules" ] && [ ! -d "$APP_DIR/java_bundle/modules/java.base" ]; then
-            echo "ERROR: Neither lib/modules nor modules/java.base found in $APP_DIR/java_bundle!"
-            exit 1
-          fi
+          test -s "$APP_DIR/java_bundle/lib/modules" || { echo "ERROR: Missing packed java_bundle/lib/modules"; exit 1; }
           SYMBOLS_FILE="$RUNNER_TEMP/animetail_symbols.txt"
           nm -gU "$APP_DIR/Animetail" > "$SYMBOLS_FILE"
           for sym in JNI_CreateJavaVM JNI_OnLoad_java JNI_OnLoad_zip JNI_OnLoad_net JNI_OnLoad_nio JIMAGE_Open; do
@@ -313,7 +379,8 @@ jobs:
               exit 1
             fi
           done
-          echo "Verified: OpenJDK static JNI symbols exported, anitail-extension-host.jar and java_bundle bundled."
+          echo "Total files in Animetail.app: $(find "$APP_DIR" -type f | wc -l)"
+          echo "Verified: OpenJDK static JNI symbols exported, packed lib/modules and host JAR bundled."
 
           mkdir -p build/ipa/Payload
           cp -R "$APP_DIR" build/ipa/Payload/
