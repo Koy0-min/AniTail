@@ -260,7 +260,9 @@ jobs:
 
           # Force-load core JVM + JDK JNI libraries so JNI_CreateJavaVM and JNI_OnLoad_* symbols
           # remain exported for dlsym(RTLD_DEFAULT, ...), and pass remaining archives normally.
-          FORCE_NAMES="libjvm.a libjava.a libverify.a libjimage.a libzip.a libnet.a libnio.a libjli.a libprefs.a libextnet.a libmanagement.a libmanagement_ext.a libffi.a"
+          # Note: libjli.a (CLI launcher) is intentionally excluded from -force_load because
+          # openjdk/mobile archives both java_md.o and java_md_macosx.o inside libjli.a.
+          FORCE_NAMES="libjvm.a libjava.a libverify.a libjimage.a libzip.a libnet.a libnio.a libprefs.a libextnet.a libmanagement.a libmanagement_ext.a libffi.a"
           FORCE_LOAD_FLAGS=""
           EXTRA_ARCHIVE_FLAGS=""
           for lib in "$OPENJDK_LIB_DIR"/*.a; do
@@ -299,8 +301,11 @@ jobs:
           # Hard verification gate: never produce an IPA without OpenJDK + core static JNI libs + host JAR
           test -s "$APP_DIR/anitail-extension-host.jar"
           test -s "$APP_DIR/java_bundle/lib/security/cacerts"
-          for sym in JNI_CreateJavaVM JNI_OnLoad_java JNI_OnLoad_zip JNI_OnLoad_net JNI_OnLoad_nio JNI_OnLoad_jimage; do
-            if ! nm -gU "$APP_DIR/Animetail" | grep -q "$sym"; then
+          test -s "$APP_DIR/java_bundle/lib/modules"
+          SYMBOLS_FILE="$RUNNER_TEMP/animetail_symbols.txt"
+          nm -gU "$APP_DIR/Animetail" > "$SYMBOLS_FILE"
+          for sym in JNI_CreateJavaVM JNI_OnLoad_java JNI_OnLoad_zip JNI_OnLoad_net JNI_OnLoad_nio JIMAGE_Open; do
+            if ! grep -q "$sym" "$SYMBOLS_FILE"; then
               echo "ERROR: Required OpenJDK symbol '$sym' missing from Animetail binary!"
               exit 1
             fi
