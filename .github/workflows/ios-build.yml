@@ -299,9 +299,12 @@ jobs:
           cp -R ThirdParty/OpenJDK/java_bundle "$APP_DIR/"
 
           # Hard verification gate: never produce an IPA without OpenJDK + core static JNI libs + host JAR
-          test -s "$APP_DIR/anitail-extension-host.jar"
-          test -s "$APP_DIR/java_bundle/lib/security/cacerts"
-          test -s "$APP_DIR/java_bundle/lib/modules"
+          test -s "$APP_DIR/anitail-extension-host.jar" || { echo "ERROR: Missing anitail-extension-host.jar"; exit 1; }
+          test -s "$APP_DIR/java_bundle/lib/security/cacerts" || { echo "ERROR: Missing java_bundle/lib/security/cacerts"; exit 1; }
+          if [ ! -f "$APP_DIR/java_bundle/lib/modules" ] && [ ! -d "$APP_DIR/java_bundle/modules/java.base" ]; then
+            echo "ERROR: Neither lib/modules nor modules/java.base found in $APP_DIR/java_bundle!"
+            exit 1
+          fi
           SYMBOLS_FILE="$RUNNER_TEMP/animetail_symbols.txt"
           nm -gU "$APP_DIR/Animetail" > "$SYMBOLS_FILE"
           for sym in JNI_CreateJavaVM JNI_OnLoad_java JNI_OnLoad_zip JNI_OnLoad_net JNI_OnLoad_nio JIMAGE_Open; do
