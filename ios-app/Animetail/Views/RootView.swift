@@ -34,6 +34,7 @@ struct RootView: View {
         .environment(TrackingStore())
         .environment(ExtensionStore())
         .environment(RepoStore())
+        .environment(JVMExtensionHost())
         .environment(SuwayomiBridgeClient())
         .environment(DownloadManager())
         .environment(HistoryStore())

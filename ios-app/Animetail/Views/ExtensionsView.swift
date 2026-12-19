@@ -14,6 +14,7 @@ struct ExtensionsView: View {
 
     @Environment(ExtensionStore.self) private var extensions
     @Environment(RepoStore.self) private var repoStore
+    @Environment(JVMExtensionHost.self) private var jvmHost
     @Environment(SuwayomiBridgeClient.self) private var bridge
 
     @State private var selectedTab: SectionTab = .installed
@@ -76,6 +77,47 @@ struct ExtensionsView: View {
 
     private var installedList: some View {
         List {
+            Section {
+                HStack(spacing: 10) {
+                    Image(systemName: jvmHost.isRuntimeAvailable ? "cpu.fill" : "cpu")
+                        .foregroundStyle(jvmHost.isRuntimeAvailable ? .green : .secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("On-Device JVM Host")
+                            .font(.subheadline.weight(.semibold))
+                        Text(jvmHost.statusMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                ForEach(jvmHost.installedExtensions) { ext in
+                    ForEach(ext.sources) { source in
+                        NavigationLink {
+                            JVMExtensionBrowseView(source: source)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: source.kind == .anime ? "play.tv.fill" : "book.closed.fill")
+                                    .foregroundStyle(Theme.brand)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(source.name)
+                                        .font(.subheadline.weight(.medium))
+                                    Text("\(source.lang.uppercased()) · \(source.kind.label)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    for idx in offsets {
+                        jvmHost.removeExtension(jvmHost.installedExtensions[idx].pkgName)
+                    }
+                }
+            } header: {
+                Text("On-Device JAR Extensions (\(jvmHost.installedExtensions.count))")
+            }
+
             Section {
                 TextField("Module JSON URL", text: $manifestURLInput)
                     .textInputAutocapitalization(.never)
@@ -289,6 +331,9 @@ struct ExtensionsView: View {
             && extensions.modules.contains(where: {
                 $0.manifestURL == (entry.manifestURL ?? entry.scriptURL)
             })
+        let isInstalledJVM = entry.kind == .aniyomiRepo
+            && entry.pkgName != nil
+            && jvmHost.installedExtensions.contains(where: { $0.pkgName == entry.pkgName })
 
         return HStack(spacing: 10) {
             AsyncImage(url: entry.iconURL) { img in
@@ -317,7 +362,7 @@ struct ExtensionsView: View {
 
             if installingEntryId == entry.id {
                 ProgressView()
-            } else if isInstalledJS {
+            } else if isInstalledJS || isInstalledJVM {
                 Text("Installed")
                     .font(.caption)
                     .foregroundStyle(.green)
@@ -436,19 +481,25 @@ struct ExtensionsView: View {
                 case .jsRepo:
                     _ = try await extensions.installFromRepoEntry(entry)
                 case .aniyomiRepo:
-                    guard bridge.isConfigured, let pkg = entry.pkgName else {
+                    if jvmHost.isRuntimeAvailable {
+                        let installed = try await jvmHost.installFromRepoEntry(entry)
+                        presentAlert(
+                            title: "Installed On-Device",
+                            message: "Converted \(installed.name) (.apk → .jar) with \(installed.sources.count) source(s). Open it from the Installed tab."
+                        )
+                    } else if bridge.isConfigured, let pkg = entry.pkgName {
+                        try await bridge.installExtension(pkgName: pkg)
+                        presentAlert(
+                            title: "APK Installed on Bridge",
+                            message: "\(entry.name) was installed on your Bridge Server and is ready under the Bridge tab."
+                        )
+                    } else {
                         selectedTab = .bridge
                         presentAlert(
-                            title: "Bridge Server Required",
-                            message: "Android .apk extensions run through your Bridge Server. Enter your Suwayomi-Server URL in the Bridge tab, then tap Install again."
+                            title: "OpenJDK Runtime Not Bundled",
+                            message: "This build doesn't include the cached OpenJDK iOS runtime yet. Run the OpenJDK iOS CI workflow to enable on-device .apk → .jar execution, or configure your Suwayomi Bridge URL as a fallback."
                         )
-                        return
                     }
-                    try await bridge.installExtension(pkgName: pkg)
-                    presentAlert(
-                        title: "APK Installed on Bridge",
-                        message: "\(entry.name) was installed on your Bridge Server and is ready under the Bridge tab."
-                    )
                 }
             } catch {
                 presentAlert(title: "Install Failed", message: error.localizedDescription)
@@ -492,6 +543,7 @@ struct ExtensionsView: View {
         ExtensionsView()
             .environment(ExtensionStore())
             .environment(RepoStore())
+            .environment(JVMExtensionHost())
             .environment(SuwayomiBridgeClient())
     }
 }

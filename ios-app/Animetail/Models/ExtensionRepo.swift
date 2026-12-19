@@ -9,7 +9,7 @@ enum ExtensionRepoKind: String, Codable {
     var badge: String {
         switch self {
         case .jsRepo: return "JS · On-Device"
-        case .aniyomiRepo: return "APK · Bridge"
+        case .aniyomiRepo: return "APK → JAR · On-Device"
         }
     }
 }

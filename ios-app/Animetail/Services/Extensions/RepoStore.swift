@@ -140,7 +140,8 @@ final class RepoStore {
                     manifestURL: nil,
                     scriptURL: nil,
                     baseURL: item.sources?.first?.baseUrl,
-                    mediaType: item.name.lowercased().contains("aniyomi") ? "anime" : "manga",
+                    mediaType: item.pkg.hasPrefix("eu.kanade.tachiyomi.animeextension.")
+                        || item.name.lowercased().contains("aniyomi") ? "anime" : "manga",
                     pkgName: item.pkg,
                     apkName: item.apk,
                     sourceNames: (item.sources ?? []).compactMap(\.name)

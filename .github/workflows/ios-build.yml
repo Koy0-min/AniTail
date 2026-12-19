@@ -14,11 +14,36 @@ on:
 jobs:
   build-ios:
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup JDK 17 for extension-host JAR
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Build anitail-extension-host.jar (Manga + Anime + AndroidCompat + dex2jar)
+        working-directory: ios-app/extension-host
+        run: |
+          if [ -x "./gradlew" ]; then
+            ./gradlew shadowJar --no-daemon
+          else
+            gradle shadowJar --no-daemon
+          fi
+          ls -lh build/libs/anitail-extension-host.jar
+
+      - name: Restore cached OpenJDK iOS runtime (if built)
+        id: cache-jdk
+        uses: actions/cache/restore@v4
+        with:
+          path: ios-app/ThirdParty/OpenJDK
+          key: openjdk-mobile-ios-arm64-zero-master-v1
+          restore-keys: |
+            openjdk-mobile-ios-arm64-zero-
 
       - name: Select Xcode
         run: |
@@ -40,6 +65,14 @@ jobs:
       - name: Build unsigned Release .ipa
         working-directory: ios-app
         run: |
+          EXTRA_LDFLAGS=""
+          if [ -d "ThirdParty/OpenJDK/ios-arm64/lib" ] && ls ThirdParty/OpenJDK/ios-arm64/lib/*.a >/dev/null 2>&1; then
+            echo "Linking cached OpenJDK Mobile Zero static libraries..."
+            EXTRA_LDFLAGS="OTHER_LDFLAGS=\$(inherited) -L$(pwd)/ThirdParty/OpenJDK/ios-arm64/lib -Wl,-all_load $(ls $(pwd)/ThirdParty/OpenJDK/ios-arm64/lib/*.a | tr '\n' ' ') -lz -liconv -lc++"
+          else
+            echo "No cached OpenJDK iOS runtime found yet — building with JS/Bridge fallbacks + bundled host JAR."
+          fi
+
           xcodebuild \
             -project Animetail.xcodeproj \
             -scheme Animetail \
@@ -50,12 +83,20 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            ${EXTRA_LDFLAGS:+"$EXTRA_LDFLAGS"} \
             build
 
+          APP_DIR="build/DerivedData/Build/Products/Release-iphoneos/Animetail.app"
+          cp extension-host/build/libs/anitail-extension-host.jar "$APP_DIR/"
+          if [ -d "ThirdParty/OpenJDK/java_bundle" ]; then
+            cp -R ThirdParty/OpenJDK/java_bundle "$APP_DIR/"
+          fi
+
           mkdir -p build/ipa/Payload
-          cp -R build/DerivedData/Build/Products/Release-iphoneos/Animetail.app build/ipa/Payload/
+          cp -R "$APP_DIR" build/ipa/Payload/
           cd build/ipa
           zip -qry AniTail-iOS-unsigned.ipa Payload
+          ls -lh AniTail-iOS-unsigned.ipa
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
