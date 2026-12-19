@@ -141,7 +141,6 @@ jobs:
             --with-cups-include="$MACOS_SDK/usr/include"
 
           make JOBS="$(sysctl -n hw.ncpu)" CONF=ios-aarch64-zero-release static-libs-image
-          make JOBS="$(sysctl -n hw.ncpu)" CONF=ios-aarch64-zero-release jdk-image || true
 
           OUT_DIR="$GITHUB_WORKSPACE/ios-app/ThirdParty/OpenJDK"
           rm -rf "$OUT_DIR"
@@ -152,16 +151,17 @@ jobs:
           cp "$LIBFFI_PREFIX/lib/libffi.a" "$OUT_DIR/ios-arm64/lib/"
 
           JDK_DIR="build/ios-aarch64-zero-release/jdk"
-          if [ -d "build/ios-aarch64-zero-release/images/jdk" ]; then
-            JDK_DIR="build/ios-aarch64-zero-release/images/jdk"
+          [ -d "$JDK_DIR/lib" ] && cp -RL "$JDK_DIR/lib" "$OUT_DIR/java_bundle/" || true
+          [ -d "$JDK_DIR/conf" ] && cp -RL "$JDK_DIR/conf" "$OUT_DIR/java_bundle/" || true
+          if [ ! -f "$OUT_DIR/java_bundle/lib/modules" ] && [ -d "$JDK_DIR/modules" ]; then
+            cp -RL "$JDK_DIR/modules" "$OUT_DIR/java_bundle/"
           fi
-          cp -R "$JDK_DIR/lib" "$OUT_DIR/java_bundle/" || true
-          cp -R "$JDK_DIR/conf" "$OUT_DIR/java_bundle/" || true
 
-          # Ensure cacerts is present so OkHttp inside extensions trusts HTTPS sites
-          if [ ! -f "$OUT_DIR/java_bundle/lib/security/cacerts" ] && [ -f "$BOOT_JDK/lib/security/cacerts" ]; then
-            mkdir -p "$OUT_DIR/java_bundle/lib/security"
-            cp "$BOOT_JDK/lib/security/cacerts" "$OUT_DIR/java_bundle/lib/security/cacerts"
+          # Ensure cacerts is a real file (not a broken symlink) so OkHttp trusts HTTPS sites
+          mkdir -p "$OUT_DIR/java_bundle/lib/security"
+          if [ ! -s "$OUT_DIR/java_bundle/lib/security/cacerts" ] && [ -f "$BOOT_JDK/lib/security/cacerts" ]; then
+            rm -f "$OUT_DIR/java_bundle/lib/security/cacerts"
+            cp -L "$BOOT_JDK/lib/security/cacerts" "$OUT_DIR/java_bundle/lib/security/cacerts"
           fi
 
           # Strip duplicate .a files out of java_bundle to keep IPA compact
