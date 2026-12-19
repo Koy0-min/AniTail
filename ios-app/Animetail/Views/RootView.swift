@@ -6,15 +6,12 @@ struct RootView: View {
     var body: some View {
         TabView {
             LibraryView()
-                .tabItem { Label("Library", systemImage: "books.vertical.fill") }
-
-            HomeView()
-                .tabItem { Label("Discover", systemImage: "sparkles.tv.fill") }
+                .tabItem { Label("Anime", systemImage: "play.tv.fill") }
 
             MangaView()
                 .tabItem { Label("Manga", systemImage: "book.fill") }
 
-            SearchView()
+            BrowseView()
                 .tabItem { Label("Browse", systemImage: "safari.fill") }
 
             SettingsView()
@@ -31,7 +28,6 @@ struct RootView: View {
         .environment(TrackingStore())
         .environment(RepoStore())
         .environment(JVMExtensionHost())
-        .environment(SuwayomiBridgeClient())
         .environment(DownloadManager())
         .environment(HistoryStore())
 }

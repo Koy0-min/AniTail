@@ -74,7 +74,7 @@ enum JVMHostError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .runtimeNotBundled:
-            return "Embedded OpenJDK iOS runtime is not bundled in this build yet. Run the OpenJDK iOS CI workflow or use JS repos / Suwayomi Bridge."
+            return "Embedded OpenJDK iOS runtime is not bundled in this build yet. Run the Build OpenJDK iOS Runtime workflow to enable on-device .apk → .jar extensions."
         case .hostJarMissing:
             return "anitail-extension-host.jar is missing from the app bundle."
         case .startFailed(let msg):

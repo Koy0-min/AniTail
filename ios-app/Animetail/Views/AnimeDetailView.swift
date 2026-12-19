@@ -430,7 +430,7 @@ struct AnimeDetailView: View {
         }
     }
 
-    // MARK: - Extension Episodes (Dartotsu / Sora bridge)
+    // MARK: - On-Device Extension Episodes
 
     private var extensionEpisodesSection: some View {
         VStack(alignment: .leading, spacing: 10) {

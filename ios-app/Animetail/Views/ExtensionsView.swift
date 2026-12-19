@@ -1,14 +1,12 @@
 import SwiftUI
 
-/// Android Aniyomi / Animetail-style Extensions screen:
+/// Android Aniyomi / Animetail-style on-device Extensions screen:
 /// 1) Installed on-device `.jar` extensions (Aniyomi anime + Tachiyomi manga)
 /// 2) Extension Repositories (`index.min.json` Aniyomi/Tachiyomi repos -> `.apk` to `.jar` on-device)
-/// 3) Optional Suwayomi Bridge Server fallback
 struct ExtensionsView: View {
     enum SectionTab: String, CaseIterable, Identifiable {
         case installed = "Installed"
         case repos = "Repos"
-        case bridge = "Bridge"
         var id: String { rawValue }
     }
 
@@ -19,9 +17,10 @@ struct ExtensionsView: View {
         var id: String { rawValue }
     }
 
+    var embeddedInBrowse: Bool = false
+
     @Environment(RepoStore.self) private var repoStore
     @Environment(JVMExtensionHost.self) private var jvmHost
-    @Environment(SuwayomiBridgeClient.self) private var bridge
 
     @State private var selectedTab: SectionTab = .installed
     @State private var mediaFilter: MediaFilter = .all
@@ -29,7 +28,6 @@ struct ExtensionsView: View {
     @State private var repoSearch = ""
     @State private var isAddingRepo = false
     @State private var installingEntryId: String?
-    @State private var isTestingBridge = false
     @State private var alertTitle = "Extensions"
     @State private var alertMessage = ""
     @State private var showAlert = false
@@ -68,12 +66,10 @@ struct ExtensionsView: View {
                 installedList
             case .repos:
                 reposList
-            case .bridge:
-                bridgeList
             }
         }
-        .navigationTitle("Extensions")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(embeddedInBrowse ? "Browse" : "Extensions")
+        .navigationBarTitleDisplayMode(embeddedInBrowse ? .large : .inline)
         .alert(alertTitle, isPresented: $showAlert) {
             Button("OK", role: .cancel) { }
         } message: {
@@ -134,7 +130,7 @@ struct ExtensionsView: View {
                     ContentUnavailableView {
                         Label("No extensions installed", systemImage: "puzzlepiece.extension")
                     } description: {
-                        Text("Switch to the Repos tab to add an Aniyomi (anime) or Tachiyomi (manga) index.min.json repository.")
+                        Text("Switch to Repos to add an Aniyomi (anime) or Tachiyomi (manga) index.min.json repository and install extensions directly on your iPhone.")
                     } actions: {
                         Button("Add Repo") { selectedTab = .repos }
                             .buttonStyle(.borderedProminent)
@@ -218,7 +214,7 @@ struct ExtensionsView: View {
             } header: {
                 Text("Add Aniyomi / Tachiyomi Repo")
             } footer: {
-                Text("Paste any Aniyomi (anime) or Tachiyomi/Mihon (manga) index.min.json URL. Tapping Install converts the .apk to a .jar plugin on-device.")
+                Text("Paste any Aniyomi (anime) or Tachiyomi/Mihon (manga) index.min.json URL. Tapping Install converts the .apk to a .jar plugin directly on your iPhone — no PC or server needed.")
             }
 
             if !repoStore.repos.isEmpty {
@@ -330,62 +326,6 @@ struct ExtensionsView: View {
         }
     }
 
-    // MARK: - Tab 3: Suwayomi Bridge Fallback
-
-    private var bridgeList: some View {
-        @Bindable var bindableBridge = bridge
-        return List {
-            Section {
-                TextField("Bridge Server URL (host:4567)", text: $bindableBridge.serverURLString)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-
-                Button {
-                    testBridge()
-                } label: {
-                    if isTestingBridge {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text("Connecting…")
-                        }
-                    } else {
-                        Label("Connect & Load Bridge Sources", systemImage: "server.rack")
-                    }
-                }
-                .disabled(!bridge.isConfigured || isTestingBridge)
-
-                if let status = bridge.lastStatusMessage {
-                    Label(status, systemImage: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                }
-            } header: {
-                Text("Optional Suwayomi Bridge Fallback")
-            } footer: {
-                Text("Optional fallback if you want to offload heavy extensions to a self-hosted Suwayomi server on your PC or VPS.")
-            }
-
-            if !bridge.sources.isEmpty {
-                Section("Bridge Sources (\(bridge.sources.count))") {
-                    ForEach(bridge.sources) { source in
-                        NavigationLink {
-                            BridgeSourceBrowseView(source: source)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(source.name)
-                                    .font(.subheadline.weight(.medium))
-                                Text(source.lang.uppercased())
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     // MARK: - Actions
 
     private func addRepo() {
@@ -411,38 +351,20 @@ struct ExtensionsView: View {
         Task {
             defer { installingEntryId = nil }
             do {
-                if jvmHost.isRuntimeAvailable {
-                    let installed = try await jvmHost.installFromRepoEntry(entry)
-                    presentAlert(
-                        title: "Installed On-Device",
-                        message: "Converted \(installed.name) (.apk → .jar) with \(installed.sources.count) source(s). Open it from the Installed tab."
-                    )
-                } else if bridge.isConfigured, let pkg = entry.pkgName {
-                    try await bridge.installExtension(pkgName: pkg)
-                    presentAlert(
-                        title: "Installed on Bridge",
-                        message: "\(entry.name) was installed on your Suwayomi Bridge server."
-                    )
-                } else {
+                guard jvmHost.isRuntimeAvailable else {
                     presentAlert(
                         title: "OpenJDK Runtime Not Bundled",
-                        message: "Run the Build OpenJDK iOS Runtime workflow once so on-device .apk → .jar execution is bundled in your IPA, or set a Suwayomi Bridge URL in the Bridge tab."
+                        message: "Run the Build OpenJDK iOS Runtime workflow once so on-device .apk → .jar execution is bundled in your IPA."
                     )
+                    return
                 }
+                let installed = try await jvmHost.installFromRepoEntry(entry)
+                presentAlert(
+                    title: "Installed On-Device",
+                    message: "Converted \(installed.name) (.apk → .jar) with \(installed.sources.count) source(s). Open it from Browse."
+                )
             } catch {
                 presentAlert(title: "Install Failed", message: error.localizedDescription)
-            }
-        }
-    }
-
-    private func testBridge() {
-        isTestingBridge = true
-        Task {
-            defer { isTestingBridge = false }
-            do {
-                try await bridge.testConnectionAndLoadSources()
-            } catch {
-                presentAlert(title: "Bridge Connection Failed", message: error.localizedDescription)
             }
         }
     }
@@ -459,6 +381,5 @@ struct ExtensionsView: View {
         ExtensionsView()
             .environment(RepoStore())
             .environment(JVMExtensionHost())
-            .environment(SuwayomiBridgeClient())
     }
 }

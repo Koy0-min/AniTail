@@ -2,6 +2,7 @@ import Foundation
 
 enum MangaReadingMode: String, Codable, CaseIterable, Identifiable {
     case vertical
+    case continuousVertical
     case pagedRTL
     case pagedLTR
 
@@ -9,15 +10,26 @@ enum MangaReadingMode: String, Codable, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .vertical: return "Vertical (Webtoon)"
+        case .vertical: return "Webtoon (Long Strip)"
+        case .continuousVertical: return "Continuous Vertical"
         case .pagedRTL: return "Paged (Right to Left)"
         case .pagedLTR: return "Paged (Left to Right)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .vertical: return "Webtoon"
+        case .continuousVertical: return "Vertical"
+        case .pagedRTL: return "RTL"
+        case .pagedLTR: return "LTR"
         }
     }
 
     var systemImage: String {
         switch self {
         case .vertical: return "arrow.up.and.down.text.horizontal"
+        case .continuousVertical: return "rectangle.split.1x2"
         case .pagedRTL: return "book.pages"
         case .pagedLTR: return "book.pages.fill"
         }
@@ -85,7 +97,7 @@ struct MangaPage: Identifiable, Hashable {
     var headers: [String: String]
 }
 
-/// A manga saved to the user's local library from an installed JS extension.
+/// A manga saved to the user's local library from an installed on-device extension.
 struct SavedManga: Codable, Identifiable, Hashable {
     var id: String { "\(moduleId)::\(href)" }
 

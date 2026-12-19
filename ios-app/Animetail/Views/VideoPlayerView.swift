@@ -1,6 +1,67 @@
 import AVFoundation
 import AVKit
 import SwiftUI
+import UIKit
+
+enum PlayerAspectMode: String, CaseIterable, Identifiable {
+    case fit
+    case fill
+    case stretch
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .fit: return "Fit"
+        case .fill: return "Crop / Fill"
+        case .stretch: return "Stretch"
+        }
+    }
+
+    var gravity: AVLayerVideoGravity {
+        switch self {
+        case .fit: return .resizeAspect
+        case .fill: return .resizeAspectFill
+        case .stretch: return .resize
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .fit: return "arrow.down.right.and.arrow.up.left"
+        case .fill: return "arrow.up.left.and.arrow.down.right"
+        case .stretch: return "rectangle.arrowtriangle.2.outward"
+        }
+    }
+
+    func next() -> PlayerAspectMode {
+        switch self {
+        case .fit: return .fill
+        case .fill: return .stretch
+        case .stretch: return .fit
+        }
+    }
+}
+
+enum SubtitleTextColor: String, CaseIterable, Identifiable {
+    case white
+    case yellow
+    case cyan
+    case green
+
+    var id: String { rawValue }
+
+    var label: String { rawValue.capitalized }
+
+    var color: Color {
+        switch self {
+        case .white: return .white
+        case .yellow: return .yellow
+        case .cyan: return .cyan
+        case .green: return .green
+        }
+    }
+}
 
 /// Playback request passed into `VideoPlayerView`.
 struct PlaybackSession: Identifiable {
@@ -13,10 +74,13 @@ struct PlaybackSession: Identifiable {
     let sourceName: String
 }
 
-/// Android Aniyomi / mpv-style fullscreen video player with auto-hiding HUD,
-/// double-tap ±10s seek, lock screen, quality/server switcher, configurable
-/// Skip OP (+85s), speed control, aspect resize, softsub overlay, and
-/// Prev/Next episode resolution through `JVMExtensionHost`.
+/// Full-featured Android Aniyomi / Animetail mpv-style video player:
+/// - Left/right vertical swipe for Brightness & Volume with live HUD bars
+/// - Horizontal swipe fine-scrubbing with target timestamp & delta preview
+/// - Configurable double-tap ±seek (5/10/15/30s) & long-press 2.0x speed boost
+/// - Skip Intro (+85s configurable), Lock Screen, Speed picker (0.5x–2.0x),
+///   Aspect modes (Fit / Crop / Stretch), Episode List drawer, Audio & Subtitle
+///   track selector, full in-player Subtitle & Controls customization sheet.
 struct VideoPlayerView: View {
     let initialSession: PlaybackSession
 
@@ -26,23 +90,40 @@ struct VideoPlayerView: View {
     @Environment(JVMExtensionHost.self) private var jvmHost
     @Environment(HistoryStore.self) private var history
 
+    // Persisted Aniyomi/Animetail Player Preferences
     @AppStorage("playerDefaultSpeed") private var defaultSpeed: Double = 1.0
     @AppStorage("playerSkipSeconds") private var skipSeconds: Int = 85
+    @AppStorage("playerDoubleTapSeconds") private var doubleTapSeconds: Int = 10
     @AppStorage("playerAutoNext") private var autoNext: Bool = true
-    @AppStorage("playerSubtitleSize") private var subtitleSize: Double = 18
+    @AppStorage("playerShowSkipIntro") private var showSkipIntro: Bool = true
+    @AppStorage("playerBrightnessVolumeGestures") private var brightnessVolumeGestures: Bool = true
+    @AppStorage("playerHorizontalSeekGesture") private var horizontalSeekGesture: Bool = true
+    @AppStorage("playerLongPressBoost") private var longPressBoost: Bool = true
+    @AppStorage("playerAspectMode") private var aspectMode: PlayerAspectMode = .fit
+    @AppStorage("playerShowRemainingTime") private var showRemainingTime: Bool = false
+    @AppStorage("playerKeepScreenOn") private var keepScreenOn: Bool = true
 
+    // Subtitle Customization Preferences
+    @AppStorage("playerSubtitleSize") private var subtitleSize: Double = 18
+    @AppStorage("playerSubtitleColor") private var subtitleColor: SubtitleTextColor = .white
+    @AppStorage("playerSubtitleBold") private var subtitleBold: Bool = true
+    @AppStorage("playerSubtitleShadow") private var subtitleShadow: Bool = true
+    @AppStorage("playerSubtitleBgOpacity") private var subtitleBgOpacity: Double = 0.65
+    @AppStorage("playerSubtitleBottomPadding") private var subtitleBottomPadding: Double = 28
+
+    // Playback state
     @State private var currentEpisode: ExtensionEpisode
     @State private var currentSources: [StreamSource]
     @State private var selectedSourceIndex = 0
     @State private var player: AVPlayer?
     @State private var isPlaying = true
     @State private var playbackRate: Float = 1.0
+    @State private var isSpeedBoosting = false
     @State private var currentTime: Double = 0
     @State private var duration: Double = 0
     @State private var isScrubbing = false
     @State private var showHUD = true
     @State private var isLocked = false
-    @State private var fillAspect = false
     @State private var seekFeedback: String?
     @State private var isLoadingNext = false
     @State private var errorMessage: String?
@@ -50,12 +131,32 @@ struct VideoPlayerView: View {
     @State private var timeObserverToken: Any?
     @State private var hideHUDTask: Task<Void, Never>?
 
-    // Softsub state
+    // Sheets
+    @State private var showPlayerSettings = false
+    @State private var showEpisodeDrawer = false
+
+    // Gesture HUD state
+    enum ActiveDragGesture {
+        case none
+        case brightness(startValue: Double)
+        case volume(startValue: Float)
+        case seek(startTime: Double)
+    }
+    @State private var activeDrag: ActiveDragGesture = .none
+    @State private var gestureOverlayIcon: String?
+    @State private var gestureOverlayTitle: String?
+    @State private var gestureOverlayProgress: Double?
+
+    // Softsub & embedded tracks
     @State private var subtitleCues: [SubtitleCue] = []
     @State private var activeSubtitleText: String?
     @State private var subtitlesEnabled = true
+    @State private var audioTrackNames: [String] = []
+    @State private var selectedAudioTrackIndex: Int?
+    @State private var embeddedSubTrackNames: [String] = []
+    @State private var selectedEmbeddedSubIndex: Int?
 
-    private let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
+    private let rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
     init(session: PlaybackSession) {
         self.initialSession = session
@@ -83,110 +184,267 @@ struct VideoPlayerView: View {
     }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
+        GeometryReader { geo in
+            ZStack {
+                Color.black.ignoresSafeArea()
 
-            if let player {
-                PlayerLayerView(player: player, fillAspect: fillAspect)
-                    .ignoresSafeArea()
-            } else if let errorMessage {
-                ContentUnavailableView {
-                    Label("Playback Error", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(errorMessage)
-                } actions: {
-                    Button("Close") { dismiss() }
-                        .buttonStyle(.borderedProminent)
-                }
-                .preferredColorScheme(.dark)
-            } else {
-                ProgressView("Loading stream…")
-                    .tint(.white)
-                    .foregroundStyle(.white)
-            }
-
-            // Gesture zones: left double-tap (-10s), center tap (toggle HUD), right double-tap (+10s)
-            if !isLocked {
-                HStack(spacing: 0) {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture(count: 2) { seek(by: -10, label: "-10s") }
-                        .onTapGesture(count: 1) { toggleHUD() }
-
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture(count: 1) { toggleHUD() }
-
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture(count: 2) { seek(by: 10, label: "+10s") }
-                        .onTapGesture(count: 1) { toggleHUD() }
-                }
-                .ignoresSafeArea()
-            } else {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { toggleHUD() }
-                    .ignoresSafeArea()
-            }
-
-            // Softsub overlay
-            if subtitlesEnabled, let activeSubtitleText, !activeSubtitleText.isEmpty {
-                VStack {
-                    Spacer()
-                    Text(activeSubtitleText)
-                        .font(.system(size: subtitleSize, weight: .semibold))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
-                        .padding(.bottom, showHUD ? 116 : 28)
-                        .padding(.horizontal, 24)
-                }
-                .allowsHitTesting(false)
-            }
-
-            // Double-tap seek feedback pill
-            if let seekFeedback {
-                Text(seekFeedback)
-                    .font(.headline.monospacedDigit())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.black.opacity(0.75), in: Capsule())
-                    .transition(.opacity)
-            }
-
-            if isLoadingNext {
-                ProgressView("Loading episode…")
-                    .padding(16)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-            }
-
-            if showHUD {
-                if isLocked {
-                    lockedHUD
+                if let player {
+                    PlayerLayerView(player: player, gravity: aspectMode.gravity)
+                        .ignoresSafeArea()
+                } else if let errorMessage {
+                    ContentUnavailableView {
+                        Label("Playback Error", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(errorMessage)
+                    } actions: {
+                        Button("Close") { dismiss() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .preferredColorScheme(.dark)
                 } else {
-                    fullHUD
+                    ProgressView("Loading stream…")
+                        .tint(.white)
+                        .foregroundStyle(.white)
+                }
+
+                // Gesture surface: double-tap ±seek, single-tap HUD, swipe brightness/volume/seek, long-press 2x
+                gestureOverlay(size: geo.size)
+
+                // Softsub overlay with full user styling
+                if subtitlesEnabled, let activeSubtitleText, !activeSubtitleText.isEmpty {
+                    VStack {
+                        Spacer()
+                        Text(activeSubtitleText)
+                            .font(.system(size: subtitleSize, weight: subtitleBold ? .bold : .regular))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(subtitleColor.color)
+                            .shadow(
+                                color: subtitleShadow ? .black.opacity(0.9) : .clear,
+                                radius: subtitleShadow ? 2 : 0,
+                                x: 0,
+                                y: 1
+                            )
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(
+                                Color.black.opacity(subtitleBgOpacity),
+                                in: RoundedRectangle(cornerRadius: 6)
+                            )
+                            .padding(.bottom, showHUD ? max(124, subtitleBottomPadding) : subtitleBottomPadding)
+                            .padding(.horizontal, 24)
+                    }
+                    .allowsHitTesting(false)
+                }
+
+                // Long-press 2x speed boost banner
+                if isSpeedBoosting {
+                    VStack {
+                        Label("2.0x Speed", systemImage: "forward.fill")
+                            .font(.caption.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(.black.opacity(0.75), in: Capsule())
+                            .padding(.top, 20)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                }
+
+                // Brightness / Volume / Horizontal Seek live overlay
+                if let title = gestureOverlayTitle, let icon = gestureOverlayIcon {
+                    VStack(spacing: 8) {
+                        Image(systemName: icon)
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Text(title)
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.white)
+                        if let progress = gestureOverlayProgress {
+                            ProgressView(value: min(max(progress, 0), 1))
+                                .tint(Theme.brand)
+                                .frame(width: 120)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
+                    .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
+                    .allowsHitTesting(false)
+                }
+
+                // Double-tap seek feedback pill
+                if let seekFeedback {
+                    Text(seekFeedback)
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.black.opacity(0.75), in: Capsule())
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
+
+                if isLoadingNext {
+                    ProgressView("Loading episode…")
+                        .padding(16)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                if showHUD {
+                    if isLocked {
+                        lockedHUD
+                    } else {
+                        fullHUD
+                    }
                 }
             }
         }
         .statusBarHidden(!showHUD)
         .persistentSystemOverlays(showHUD ? .automatic : .hidden)
+        .sheet(isPresented: $showPlayerSettings) {
+            playerSettingsSheet
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showEpisodeDrawer) {
+            episodeDrawerSheet
+                .presentationDetents([.medium, .large])
+        }
         .task {
             playbackRate = Float(defaultSpeed)
+            UIApplication.shared.isIdleTimerDisabled = keepScreenOn
             configureAudioSession()
             await loadActiveSource()
             scheduleHUDHide()
         }
+        .onChange(of: keepScreenOn) { _, newValue in
+            UIApplication.shared.isIdleTimerDisabled = newValue
+        }
         .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
             saveWatchProgress()
             tearDownPlayer()
         }
     }
 
-    // MARK: - HUD (Android Aniyomi / mpv style)
+    // MARK: - Gesture Layer
+
+    @ViewBuilder
+    private func gestureOverlay(size: CGSize) -> some View {
+        if !isLocked {
+            HStack(spacing: 0) {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        seek(by: -Double(doubleTapSeconds), label: "-\(doubleTapSeconds)s")
+                    }
+                    .onTapGesture(count: 1) { toggleHUD() }
+
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 1) { toggleHUD() }
+
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        seek(by: Double(doubleTapSeconds), label: "+\(doubleTapSeconds)s")
+                    }
+                    .onTapGesture(count: 1) { toggleHUD() }
+            }
+            .ignoresSafeArea()
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.35)
+                    .onEnded { _ in
+                        guard longPressBoost, let player, isPlaying else { return }
+                        isSpeedBoosting = true
+                        player.rate = 2.0
+                    }
+                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .onEnded { _ in
+                        if isSpeedBoosting {
+                            isSpeedBoosting = false
+                            if isPlaying { player?.rate = playbackRate }
+                        }
+                    }
+            )
+            .gesture(
+                DragGesture(minimumDistance: 16)
+                    .onChanged { value in
+                        handleDragChanged(value, in: size)
+                    }
+                    .onEnded { value in
+                        handleDragEnded(value, in: size)
+                    }
+            )
+        } else {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { toggleHUD() }
+                .ignoresSafeArea()
+        }
+    }
+
+    private func handleDragChanged(_ value: DragGesture.Value, in size: CGSize) {
+        let dx = value.translation.width
+        let dy = value.translation.height
+
+        if case .none = activeDrag {
+            if abs(dx) > abs(dy) {
+                guard horizontalSeekGesture, duration > 0 else { return }
+                activeDrag = .seek(startTime: currentTime)
+            } else {
+                guard brightnessVolumeGestures else { return }
+                if value.startLocation.x < size.width * 0.5 {
+                    activeDrag = .brightness(startValue: Double(UIScreen.main.brightness))
+                } else {
+                    activeDrag = .volume(startValue: player?.volume ?? 1.0)
+                }
+            }
+        }
+
+        switch activeDrag {
+        case .brightness(let start):
+            let delta = Double(-dy / max(size.height * 0.6, 180))
+            let next = min(max(start + delta, 0.0), 1.0)
+            UIScreen.main.brightness = CGFloat(next)
+            gestureOverlayIcon = next < 0.35 ? "sun.min.fill" : "sun.max.fill"
+            gestureOverlayTitle = "Brightness \(Int(next * 100))%"
+            gestureOverlayProgress = next
+
+        case .volume(let start):
+            let delta = Float(-dy / max(size.height * 0.6, 180))
+            let next = min(max(start + delta, 0.0), 1.0)
+            player?.volume = next
+            gestureOverlayIcon = next == 0 ? "speaker.slash.fill" : (next < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.3.fill")
+            gestureOverlayTitle = "Volume \(Int(next * 100))%"
+            gestureOverlayProgress = Double(next)
+
+        case .seek(let startTime):
+            let secondsDelta = Double(dx / max(size.width, 300)) * min(max(duration * 0.25, 60), 180)
+            let target = min(max(startTime + secondsDelta, 0), duration)
+            let sign = secondsDelta >= 0 ? "+" : "-"
+            gestureOverlayIcon = secondsDelta >= 0 ? "goforward" : "gobackward"
+            gestureOverlayTitle = "\(formatTime(target)) (\(sign)\(formatTime(abs(secondsDelta))))"
+            gestureOverlayProgress = duration > 0 ? target / duration : nil
+
+        case .none:
+            break
+        }
+    }
+
+    private func handleDragEnded(_ value: DragGesture.Value, in size: CGSize) {
+        if case .seek(let startTime) = activeDrag, duration > 0 {
+            let secondsDelta = Double(value.translation.width / max(size.width, 300)) * min(max(duration * 0.25, 60), 180)
+            let target = min(max(startTime + secondsDelta, 0), duration)
+            currentTime = target
+            player?.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        }
+        activeDrag = .none
+        gestureOverlayIcon = nil
+        gestureOverlayTitle = nil
+        gestureOverlayProgress = nil
+    }
+
+    // MARK: - HUD (Android Aniyomi / Animetail mpv style)
 
     private var lockedHUD: some View {
         VStack {
@@ -212,7 +470,7 @@ struct VideoPlayerView: View {
     private var fullHUD: some View {
         VStack(spacing: 0) {
             // Top bar
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button {
                     dismiss()
                 } label: {
@@ -228,7 +486,7 @@ struct VideoPlayerView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text("Ep \(currentEpisode.displayNumber) · \(initialSession.sourceName)")
+                    Text("Ep \(currentEpisode.displayNumber)\(currentEpisode.title.map { " · \($0)" } ?? "") · \(initialSession.sourceName)")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.8))
                         .lineLimit(1)
@@ -236,6 +494,19 @@ struct VideoPlayerView: View {
 
                 Spacer()
 
+                if initialSession.allEpisodes.count > 1 {
+                    Button {
+                        showEpisodeDrawer = true
+                    } label: {
+                        Image(systemName: "list.bullet.rectangle.portrait")
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(.black.opacity(0.45), in: Circle())
+                    }
+                    .accessibilityLabel("Episodes")
+                }
+
+                // Quality / Server switcher
                 if currentSources.count > 1 {
                     Menu {
                         ForEach(Array(currentSources.enumerated()), id: \.offset) { idx, src in
@@ -252,53 +523,106 @@ struct VideoPlayerView: View {
                             }
                         }
                     } label: {
-                        Text(activeSource?.quality ?? "Quality")
+                        Label(activeSource?.quality ?? "Quality", systemImage: "tv")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(.black.opacity(0.55), in: Capsule())
+                            .background(.black.opacity(0.5), in: Capsule())
                     }
                 }
 
-                if !subtitleCues.isEmpty {
-                    Button {
-                        subtitlesEnabled.toggle()
-                        scheduleHUDHide()
-                    } label: {
-                        Image(systemName: subtitlesEnabled ? "captions.bubble.fill" : "captions.bubble")
-                            .foregroundStyle(subtitlesEnabled ? Theme.brand : .white)
-                            .frame(width: 34, height: 34)
-                            .background(.black.opacity(0.45), in: Circle())
-                    }
-                }
+                // Tracks (Audio & Subtitles)
+                Menu {
+                    Section("Subtitles") {
+                        Button {
+                            subtitlesEnabled.toggle()
+                        } label: {
+                            Label(
+                                subtitlesEnabled ? "Hide External Subtitles" : "Show External Subtitles",
+                                systemImage: subtitlesEnabled ? "captions.bubble.fill" : "captions.bubble"
+                            )
+                        }
 
-                Button {
-                    isLocked = true
-                    showHUD = false
+                        if !embeddedSubTrackNames.isEmpty {
+                            Button {
+                                selectEmbeddedSubtitle(index: nil)
+                            } label: {
+                                HStack {
+                                    Text("Embedded: Off")
+                                    if selectedEmbeddedSubIndex == nil { Image(systemName: "checkmark") }
+                                }
+                            }
+                            ForEach(Array(embeddedSubTrackNames.enumerated()), id: \.offset) { idx, name in
+                                Button {
+                                    selectEmbeddedSubtitle(index: idx)
+                                } label: {
+                                    HStack {
+                                        Text(name)
+                                        if selectedEmbeddedSubIndex == idx { Image(systemName: "checkmark") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !audioTrackNames.isEmpty {
+                        Section("Audio Track") {
+                            ForEach(Array(audioTrackNames.enumerated()), id: \.offset) { idx, name in
+                                Button {
+                                    selectAudioTrack(index: idx)
+                                } label: {
+                                    HStack {
+                                        Text(name)
+                                        if selectedAudioTrackIndex == idx { Image(systemName: "checkmark") }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } label: {
-                    Image(systemName: "lock.fill")
+                    Image(systemName: subtitlesEnabled ? "captions.bubble.fill" : "captions.bubble")
                         .foregroundStyle(.white)
                         .frame(width: 34, height: 34)
                         .background(.black.opacity(0.45), in: Circle())
                 }
+
+                // Player Settings Gear
+                Button {
+                    showPlayerSettings = true
+                } label: {
+                    Image(systemName: "gearshape.fill")
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(.black.opacity(0.45), in: Circle())
+                }
+                .accessibilityLabel("Player Settings")
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 16)
             .background(
-                LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom)
             )
 
             Spacer()
 
-            // Center transport controls
-            HStack(spacing: 44) {
+            // Center transport buttons
+            HStack(spacing: 38) {
                 Button {
-                    seek(by: -10, label: "-10s")
+                    Task { await switchEpisode(offset: -1) }
                 } label: {
-                    Image(systemName: "gobackward.10")
-                        .font(.system(size: 30, weight: .semibold))
+                    Image(systemName: "backward.end.fill")
+                        .font(.title2)
+                        .foregroundStyle(hasPreviousEpisode ? .white : .white.opacity(0.35))
+                }
+                .disabled(!hasPreviousEpisode)
+
+                Button {
+                    seek(by: -Double(doubleTapSeconds), label: "-\(doubleTapSeconds)s")
+                } label: {
+                    Image(systemName: "gobackward")
+                        .font(.title2)
                         .foregroundStyle(.white)
                 }
 
@@ -306,137 +630,269 @@ struct VideoPlayerView: View {
                     togglePlayPause()
                 } label: {
                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 36, weight: .bold))
+                        .font(.system(size: 32, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 68, height: 68)
-                        .background(.black.opacity(0.55), in: Circle())
+                        .frame(width: 64, height: 64)
+                        .background(.black.opacity(0.5), in: Circle())
                 }
 
                 Button {
-                    seek(by: 10, label: "+10s")
+                    seek(by: Double(doubleTapSeconds), label: "+\(doubleTapSeconds)s")
                 } label: {
-                    Image(systemName: "goforward.10")
-                        .font(.system(size: 30, weight: .semibold))
+                    Image(systemName: "goforward")
+                        .font(.title2)
                         .foregroundStyle(.white)
                 }
+
+                Button {
+                    Task { await switchEpisode(offset: 1) }
+                } label: {
+                    Image(systemName: "forward.end.fill")
+                        .font(.title2)
+                        .foregroundStyle(hasNextEpisode ? .white : .white.opacity(0.35))
+                }
+                .disabled(!hasNextEpisode)
             }
 
             Spacer()
 
-            // Bottom scrubber + Android Aniyomi controls
+            // Bottom bar
             VStack(spacing: 10) {
+                if showSkipIntro {
+                    HStack {
+                        Spacer()
+                        Button {
+                            seek(by: Double(skipSeconds), label: "+\(skipSeconds)s Skip")
+                        } label: {
+                            Label("Skip +\(skipSeconds)s", systemImage: "forward.fill")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 7)
+                                .background(Theme.brand.opacity(0.92), in: Capsule())
+                        }
+                    }
+                }
+
+                // Scrubber
                 HStack(spacing: 10) {
                     Text(formatTime(currentTime))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white)
-                        .frame(width: 48, alignment: .leading)
+                        .frame(width: 52, alignment: .leading)
 
                     Slider(
                         value: Binding(
-                            get: { duration > 0 ? min(currentTime, duration) : 0 },
-                            set: { newVal in
-                                currentTime = newVal
-                                isScrubbing = true
+                            get: { currentTime },
+                            set: { newValue in
+                                currentTime = newValue
+                                player?.seek(to: CMTime(seconds: newValue, preferredTimescale: 600))
                             }
                         ),
                         in: 0...max(duration, 1),
                         onEditingChanged: { editing in
                             isScrubbing = editing
-                            if !editing {
-                                player?.seek(to: CMTime(seconds: currentTime, preferredTimescale: 600))
-                                scheduleHUDHide()
-                            }
+                            if !editing { scheduleHUDHide() }
                         }
                     )
                     .tint(Theme.brand)
 
-                    Text(formatTime(duration))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.white)
-                        .frame(width: 48, alignment: .trailing)
+                    Button {
+                        showRemainingTime.toggle()
+                    } label: {
+                        Text(showRemainingTime ? "-\(formatTime(max(duration - currentTime, 0)))" : formatTime(duration))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.white)
+                            .frame(width: 56, alignment: .trailing)
+                    }
+                    .buttonStyle(.plain)
                 }
 
-                HStack(spacing: 12) {
+                // Bottom quick-action pills (Aniyomi / mpv style)
+                HStack(spacing: 16) {
                     Button {
-                        seek(by: Double(skipSeconds), label: "+\(skipSeconds)s OP")
+                        isLocked = true
                     } label: {
-                        Label("+\(skipSeconds)s", systemImage: "forward.frame.fill")
+                        Label("Lock", systemImage: "lock.fill")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Theme.brand.opacity(0.85), in: Capsule())
                     }
 
                     Menu {
                         ForEach(rates, id: \.self) { rate in
-                            Button("\(String(format: "%.2g", rate))x") {
+                            Button {
                                 playbackRate = rate
                                 if isPlaying { player?.rate = rate }
+                            } label: {
+                                HStack {
+                                    Text(String(format: "%.2gx", rate))
+                                    if abs(playbackRate - rate) < 0.01 {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
                             }
                         }
                     } label: {
-                        Text("\(String(format: "%.2g", playbackRate))x")
+                        Label(String(format: "%.2gx", playbackRate), systemImage: "gauge.with.needle")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.white.opacity(0.18), in: Capsule())
                     }
 
                     Button {
-                        fillAspect.toggle()
+                        aspectMode = aspectMode.next()
                         scheduleHUDHide()
                     } label: {
-                        Image(systemName: fillAspect ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        Label(aspectMode.label, systemImage: aspectMode.systemImage)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
-                            .padding(8)
-                            .background(.white.opacity(0.18), in: Circle())
                     }
 
                     Spacer()
-
-                    if hasPreviousEpisode {
-                        Button {
-                            Task { await switchEpisode(offset: -1) }
-                        } label: {
-                            Image(systemName: "backward.end.fill")
-                                .font(.body)
-                                .foregroundStyle(.white)
-                                .padding(8)
-                                .background(.white.opacity(0.18), in: Circle())
-                        }
-                    }
 
                     if hasNextEpisode {
                         Button {
                             Task { await switchEpisode(offset: 1) }
                         } label: {
-                            Label("Next", systemImage: "forward.end.fill")
-                                .font(.caption.weight(.semibold))
+                            Label("Next Ep", systemImage: "forward.end.fill")
+                                .font(.caption.bold())
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(.white.opacity(0.22), in: Capsule())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(.white.opacity(0.18), in: Capsule())
                         }
                     }
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 16)
-            .padding(.bottom, 20)
+            .padding(.bottom, 16)
+            .padding(.top, 12)
             .background(
-                LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
             )
         }
     }
 
-    // MARK: - Playback Engine
+    // MARK: - In-Player Settings Sheet (Aniyomi / Animetail style)
+
+    private var playerSettingsSheet: some View {
+        NavigationStack {
+            Form {
+                Section("Playback & Controls") {
+                    Picker("Aspect Ratio", selection: $aspectMode) {
+                        ForEach(PlayerAspectMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+
+                    Picker("Double-Tap Seek", selection: $doubleTapSeconds) {
+                        Text("5 seconds").tag(5)
+                        Text("10 seconds").tag(10)
+                        Text("15 seconds").tag(15)
+                        Text("30 seconds").tag(30)
+                    }
+
+                    Stepper("Skip Intro: +\(skipSeconds)s", value: $skipSeconds, in: 15...180, step: 5)
+                    Toggle("Show Skip Intro Button", isOn: $showSkipIntro)
+                    Toggle("Auto-play Next Episode", isOn: $autoNext)
+                    Toggle("Keep Screen On", isOn: $keepScreenOn)
+                }
+
+                Section("Gestures") {
+                    Toggle("Brightness & Volume Swipe", isOn: $brightnessVolumeGestures)
+                    Toggle("Horizontal Seek Swipe", isOn: $horizontalSeekGesture)
+                    Toggle("Long-Press 2.0x Speed Boost", isOn: $longPressBoost)
+                }
+
+                Section("Subtitle Appearance") {
+                    Toggle("Enable Subtitles", isOn: $subtitlesEnabled)
+
+                    VStack(alignment: .leading) {
+                        Text("Font Size: \(Int(subtitleSize)) pt")
+                        Slider(value: $subtitleSize, in: 12...36, step: 1)
+                            .tint(Theme.brand)
+                    }
+
+                    Picker("Text Color", selection: $subtitleColor) {
+                        ForEach(SubtitleTextColor.allCases) { color in
+                            Text(color.label).tag(color)
+                        }
+                    }
+
+                    Toggle("Bold Text", isOn: $subtitleBold)
+                    Toggle("Drop Shadow", isOn: $subtitleShadow)
+
+                    VStack(alignment: .leading) {
+                        Text("Background Opacity: \(Int(subtitleBgOpacity * 100))%")
+                        Slider(value: $subtitleBgOpacity, in: 0...0.9, step: 0.05)
+                            .tint(Theme.brand)
+                    }
+
+                    VStack(alignment: .leading) {
+                        Text("Bottom Position: \(Int(subtitleBottomPadding)) pt")
+                        Slider(value: $subtitleBottomPadding, in: 10...100, step: 4)
+                            .tint(Theme.brand)
+                    }
+                }
+            }
+            .navigationTitle("Player Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { showPlayerSettings = false }
+                }
+            }
+        }
+    }
+
+    // MARK: - Episode List Drawer
+
+    private var episodeDrawerSheet: some View {
+        NavigationStack {
+            List(initialSession.allEpisodes) { ep in
+                Button {
+                    showEpisodeDrawer = false
+                    if let targetIdx = initialSession.allEpisodes.firstIndex(where: { $0.id == ep.id }),
+                       let curIdx = currentEpisodeIndex,
+                       targetIdx != curIdx {
+                        Task { await switchEpisode(offset: targetIdx - curIdx) }
+                    }
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Episode \(ep.displayNumber)")
+                                .font(.subheadline.weight(.semibold))
+                            if let title = ep.title, !title.isEmpty {
+                                Text(title)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        if ep.id == currentEpisode.id {
+                            Image(systemName: "waveform")
+                                .foregroundStyle(Theme.brand)
+                        }
+                    }
+                }
+                .foregroundStyle(.primary)
+            }
+            .navigationTitle("Episodes (\(initialSession.allEpisodes.count))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { showEpisodeDrawer = false }
+                }
+            }
+        }
+    }
+
+    // MARK: - Player Lifecycle & Track Control
 
     private func configureAudioSession() {
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+        try? session.setActive(true)
     }
 
     @MainActor
@@ -463,6 +919,11 @@ struct VideoPlayerView: View {
         newPlayer.play()
         newPlayer.rate = playbackRate
         isPlaying = true
+
+        // Load embedded audio & subtitle tracks asynchronously
+        Task {
+            await inspectMediaTracks(for: asset, item: item)
+        }
 
         if let subURL = source.subtitleURL {
             Task {
@@ -494,6 +955,50 @@ struct VideoPlayerView: View {
                 activeSubtitleText = SubtitleParser.activeText(in: subtitleCues, at: secs)
             } else {
                 activeSubtitleText = nil
+            }
+        }
+    }
+
+    @MainActor
+    private func inspectMediaTracks(for asset: AVURLAsset, item: AVPlayerItem) async {
+        if let audioGroup = try? await asset.loadMediaSelectionGroup(for: .audible) {
+            audioTrackNames = audioGroup.options.map { $0.displayName }
+            let current = item.currentMediaSelection.selectedMediaOption(in: audioGroup)
+            selectedAudioTrackIndex = current.flatMap { audioGroup.options.firstIndex(of: $0) }
+        }
+        if let legGroup = try? await asset.loadMediaSelectionGroup(for: .legible) {
+            embeddedSubTrackNames = legGroup.options.map { $0.displayName }
+            let current = item.currentMediaSelection.selectedMediaOption(in: legGroup)
+            selectedEmbeddedSubIndex = current.flatMap { legGroup.options.firstIndex(of: $0) }
+        }
+    }
+
+    private func selectAudioTrack(index: Int) {
+        guard let item = player?.currentItem else { return }
+        Task {
+            if let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
+               group.options.indices.contains(index) {
+                await MainActor.run {
+                    item.select(group.options[index], in: group)
+                    selectedAudioTrackIndex = index
+                }
+            }
+        }
+    }
+
+    private func selectEmbeddedSubtitle(index: Int?) {
+        guard let item = player?.currentItem else { return }
+        Task {
+            if let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) {
+                await MainActor.run {
+                    if let index, group.options.indices.contains(index) {
+                        item.select(group.options[index], in: group)
+                        selectedEmbeddedSubIndex = index
+                    } else {
+                        item.select(nil, in: group)
+                        selectedEmbeddedSubIndex = nil
+                    }
+                }
             }
         }
     }
@@ -622,22 +1127,22 @@ struct VideoPlayerView: View {
 
 private struct PlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
-    let fillAspect: Bool
+    let gravity: AVLayerVideoGravity
 
-    func makeUIView(context: Context) -> PlayerContainerUIView {
-        let v = PlayerContainerUIView()
-        v.playerLayer.player = player
-        v.playerLayer.videoGravity = fillAspect ? .resizeAspectFill : .resizeAspect
-        return v
+    func makeUIView(context: Context) -> PlayerContainerView {
+        let view = PlayerContainerView()
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = gravity
+        return view
     }
 
-    func updateUIView(_ uiView: PlayerContainerUIView, context: Context) {
+    func updateUIView(_ uiView: PlayerContainerView, context: Context) {
         uiView.playerLayer.player = player
-        uiView.playerLayer.videoGravity = fillAspect ? .resizeAspectFill : .resizeAspect
+        uiView.playerLayer.videoGravity = gravity
     }
 }
 
-private final class PlayerContainerUIView: UIView {
-    override static var layerClass: AnyClass { AVPlayerLayer.self }
+private final class PlayerContainerView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }

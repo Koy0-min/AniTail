@@ -30,14 +30,35 @@ struct SettingsView: View {
 
     @AppStorage("appearanceMode") private var appearanceMode = AppearanceMode.system
     @AppStorage("showNSFWExtensions") private var showNSFW = false
+
+    // Player Preferences
     @AppStorage("playerDefaultSpeed") private var defaultSpeed: Double = 1.0
     @AppStorage("playerSkipSeconds") private var skipSeconds: Int = 85
+    @AppStorage("playerDoubleTapSeconds") private var doubleTapSeconds: Int = 10
     @AppStorage("playerAutoNext") private var autoNext: Bool = true
+    @AppStorage("playerShowSkipIntro") private var showSkipIntro: Bool = true
+    @AppStorage("playerBrightnessVolumeGestures") private var brightnessVolumeGestures: Bool = true
+    @AppStorage("playerHorizontalSeekGesture") private var horizontalSeekGesture: Bool = true
+    @AppStorage("playerLongPressBoost") private var longPressBoost: Bool = true
+    @AppStorage("playerAspectMode") private var aspectMode = PlayerAspectMode.fit
+    @AppStorage("playerKeepScreenOn") private var playerKeepScreenOn: Bool = true
     @AppStorage("playerSubtitleSize") private var subtitleSize: Double = 18
+    @AppStorage("playerSubtitleColor") private var subtitleColor = SubtitleTextColor.white
+    @AppStorage("playerSubtitleBold") private var subtitleBold: Bool = true
+    @AppStorage("playerSubtitleShadow") private var subtitleShadow: Bool = true
+    @AppStorage("playerSubtitleBgOpacity") private var subtitleBgOpacity: Double = 0.65
+
+    // Reader Preferences
     @AppStorage("mangaReadingMode") private var readingMode = MangaReadingMode.vertical
     @AppStorage("readerBackground") private var readerBackground = ReaderBackground.black
+    @AppStorage("readerTapZoneMode") private var tapZoneMode = ReaderTapZoneMode.defaultZones
+    @AppStorage("readerInvertTapZones") private var invertTapZones = false
     @AppStorage("readerShowPageNumber") private var showPageNumber = true
     @AppStorage("readerKeepScreenOn") private var keepScreenOn = true
+    @AppStorage("readerWebtoonPadding") private var webtoonPadding: Double = 0
+    @AppStorage("readerColorFilter") private var colorFilter = ReaderColorFilter.none
+    @AppStorage("readerCustomDimmer") private var customDimmer: Double = 0
+    @AppStorage("readerDoubleTapZoom") private var doubleTapZoom = true
 
     @State private var authSession: ASWebAuthenticationSession?
     @State private var isSigningIn = false
@@ -234,24 +255,60 @@ struct SettingsView: View {
 
     private var playerSettingsPage: some View {
         Form {
-            Section("Playback") {
+            Section("Playback & Controls") {
                 Picker("Default Speed", selection: $defaultSpeed) {
+                    Text("0.5x").tag(0.5)
                     Text("0.75x").tag(0.75)
                     Text("1.0x").tag(1.0)
                     Text("1.25x").tag(1.25)
                     Text("1.5x").tag(1.5)
+                    Text("1.75x").tag(1.75)
                     Text("2.0x").tag(2.0)
                 }
 
+                Picker("Default Aspect Mode", selection: $aspectMode) {
+                    ForEach(PlayerAspectMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+
+                Picker("Double-Tap Seek", selection: $doubleTapSeconds) {
+                    Text("5 seconds").tag(5)
+                    Text("10 seconds").tag(10)
+                    Text("15 seconds").tag(15)
+                    Text("30 seconds").tag(30)
+                }
+
                 Stepper("Skip Intro: +\(skipSeconds)s", value: $skipSeconds, in: 15...180, step: 5)
+                Toggle("Show Skip Intro Button", isOn: $showSkipIntro)
                 Toggle("Auto-play Next Episode", isOn: $autoNext)
+                Toggle("Keep Screen On", isOn: $playerKeepScreenOn)
+            }
+
+            Section("Gestures") {
+                Toggle("Brightness & Volume Swipe", isOn: $brightnessVolumeGestures)
+                Toggle("Horizontal Seek Swipe", isOn: $horizontalSeekGesture)
+                Toggle("Long-Press 2.0x Speed Boost", isOn: $longPressBoost)
             }
 
             Section("Subtitles") {
                 VStack(alignment: .leading) {
-                    Text("Subtitle Font Size: \(Int(subtitleSize)) pt")
+                    Text("Font Size: \(Int(subtitleSize)) pt")
                         .font(.subheadline)
-                    Slider(value: $subtitleSize, in: 12...30, step: 1)
+                    Slider(value: $subtitleSize, in: 12...36, step: 1)
+                        .tint(Theme.brand)
+                }
+                Picker("Text Color", selection: $subtitleColor) {
+                    ForEach(SubtitleTextColor.allCases) { color in
+                        Text(color.label).tag(color)
+                    }
+                }
+                Toggle("Bold Text", isOn: $subtitleBold)
+                Toggle("Drop Shadow", isOn: $subtitleShadow)
+                VStack(alignment: .leading) {
+                    Text("Background Opacity: \(Int(subtitleBgOpacity * 100))%")
+                        .font(.subheadline)
+                    Slider(value: $subtitleBgOpacity, in: 0...0.9, step: 0.05)
                         .tint(Theme.brand)
                 }
             }
@@ -272,14 +329,44 @@ struct SettingsView: View {
                 .labelsHidden()
             }
 
-            Section("Display") {
+            Section("Navigation & Zoom") {
+                Picker("Tap Zones", selection: $tapZoneMode) {
+                    ForEach(ReaderTapZoneMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                Toggle("Invert Tap Zones", isOn: $invertTapZones)
+                Toggle("Double-Tap to Zoom (Paged)", isOn: $doubleTapZoom)
+            }
+
+            Section("Display & Webtoon") {
                 Picker("Background Color", selection: $readerBackground) {
                     ForEach(ReaderBackground.allCases) { bg in
                         Text(bg.label).tag(bg)
                     }
                 }
+                VStack(alignment: .leading) {
+                    Text("Webtoon Side Padding: \(Int(webtoonPadding)) pt")
+                        .font(.subheadline)
+                    Slider(value: $webtoonPadding, in: 0...48, step: 4)
+                        .tint(Theme.brand)
+                }
                 Toggle("Show Page Number", isOn: $showPageNumber)
                 Toggle("Keep Screen On", isOn: $keepScreenOn)
+            }
+
+            Section("Color Filter & Night Dimmer") {
+                Picker("Color Filter", selection: $colorFilter) {
+                    ForEach(ReaderColorFilter.allCases) { filter in
+                        Text(filter.label).tag(filter)
+                    }
+                }
+                VStack(alignment: .leading) {
+                    Text("Custom Brightness Dimmer: \(Int(customDimmer * 100))%")
+                        .font(.subheadline)
+                    Slider(value: $customDimmer, in: 0...0.75, step: 0.05)
+                        .tint(Theme.brand)
+                }
             }
         }
         .navigationTitle("Reader")
