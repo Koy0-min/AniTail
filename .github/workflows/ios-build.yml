@@ -41,9 +41,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios-app/ThirdParty/OpenJDK
-          key: openjdk-mobile-ios-arm64-zero-v3
+          key: openjdk-mobile-ios-arm64-zero-v4
           restore-keys: |
-            openjdk-mobile-ios-arm64-zero-v3
+            openjdk-mobile-ios-arm64-zero-v4
 
       - name: Install OpenJDK build dependencies (on cache miss)
         if: steps.cache-jdk.outputs.cache-hit != 'true'
@@ -130,6 +130,49 @@ jobs:
           # Strip MAP_JIT so sideloaded iOS builds without JIT entitlement run cleanly in -Xint mode
           grep -rl "MAP_JIT" src/hotspot/os/bsd/ | xargs -r sed -i '' 's/| MAP_JIT//g; s/MAP_JIT |//g; s/MAP_JIT/0/g' || true
 
+          # Define Apple Silicon W^X symbols as safe no-ops in os_bsd_zero.cpp.
+          # Shared headers reference DefaultWXWriteMode, os::_jit_exec_enabled, and
+          # os::thread_wx_enable_write_impl() on __APPLE__ && __aarch64__, but their
+          # definitions only live in os_bsd_aarch64.cpp (not compiled for Zero).
+          python3 - << 'PYEOF'
+          import pathlib, re
+
+          zero_cpp = pathlib.Path("src/hotspot/os_cpu/bsd_zero/os_bsd_zero.cpp")
+          zero_src = zero_cpp.read_text()
+
+          # Inspect header declaration of _jit_exec_enabled so storage class (THREAD_LOCAL/thread_local) matches exactly
+          jit_storage = ""
+          for p in sorted(pathlib.Path("src/hotspot").rglob("*.hpp")):
+              txt = p.read_text(errors="ignore")
+              if "_jit_exec_enabled" in txt:
+                  for line in txt.splitlines():
+                      if "_jit_exec_enabled" in line and "bool" in line:
+                          if "THREAD_LOCAL" in line:
+                              jit_storage = "THREAD_LOCAL "
+                          elif "thread_local" in line:
+                              jit_storage = "thread_local "
+                          print(f"Found _jit_exec_enabled decl in {p}: {line.strip()}")
+                          break
+                  if jit_storage:
+                      break
+
+          additions = ["\n// iOS arm64 Zero W^X no-op stubs (pure -Xint interpreter, no JIT)"]
+          if "DefaultWXWriteMode" not in zero_src:
+              additions.append("bool DefaultWXWriteMode = false;")
+          if "_jit_exec_enabled" not in zero_src:
+              additions.append(f"{jit_storage}bool os::_jit_exec_enabled = false;")
+          if "thread_wx_enable_write_impl" not in zero_src:
+              additions.append("void os::thread_wx_enable_write_impl() {}")
+
+          if len(additions) > 1:
+              patch_text = "\n".join(additions) + "\n"
+              zero_cpp.write_text(zero_src + patch_text)
+              print("Patched os_bsd_zero.cpp with:")
+              print(patch_text)
+          else:
+              print("os_bsd_zero.cpp already contains W^X symbols; no patch needed.")
+          PYEOF
+
           sh configure \
             --disable-warnings-as-errors \
             --openjdk-target=aarch64-macos-ios \
@@ -138,7 +181,10 @@ jobs:
             --with-sysroot="$IPHONEOS_SDK" \
             --with-libffi-include="$LIBFFI_PREFIX/include" \
             --with-libffi-lib="$LIBFFI_PREFIX/lib" \
-            --with-cups-include="$MACOS_SDK/usr/include"
+            --with-cups-include="$MACOS_SDK/usr/include" \
+            --with-extra-cflags="-miphoneos-version-min=17.0" \
+            --with-extra-cxxflags="-miphoneos-version-min=17.0" \
+            --with-extra-ldflags="-miphoneos-version-min=17.0"
 
           make JOBS="$(sysctl -n hw.ncpu)" CONF=ios-aarch64-zero-release static-libs-image
 
@@ -149,6 +195,9 @@ jobs:
           STATIC_LIBS_DIR="build/ios-aarch64-zero-release/images/static-libs"
           find "$STATIC_LIBS_DIR" -name "*.a" -exec cp {} "$OUT_DIR/ios-arm64/lib/" \;
           cp "$LIBFFI_PREFIX/lib/libffi.a" "$OUT_DIR/ios-arm64/lib/"
+
+          echo "Verifying W^X Zero stubs in libjvm.a:"
+          nm -gU "$OUT_DIR/ios-arm64/lib/libjvm.a" | grep -E "DefaultWXWriteMode|_jit_exec_enabled|thread_wx_enable_write_impl" || true
 
           JDK_DIR="build/ios-aarch64-zero-release/jdk"
           [ -d "$JDK_DIR/lib" ] && cp -RL "$JDK_DIR/lib" "$OUT_DIR/java_bundle/" || true
@@ -164,8 +213,16 @@ jobs:
             cp -L "$BOOT_JDK/lib/security/cacerts" "$OUT_DIR/java_bundle/lib/security/cacerts"
           fi
 
-          # Strip duplicate .a files out of java_bundle to keep IPA compact
-          find "$OUT_DIR/java_bundle" -name "*.a" -delete || true
+          # Strip duplicate .a, unsigned .dylib, and .dSYM files out of java_bundle so IPA stays compact & sideload-safe
+          find "$OUT_DIR/java_bundle" \( -name "*.a" -o -name "*.dylib" \) -delete || true
+          find "$OUT_DIR/java_bundle" -name "*.dSYM" -exec rm -rf {} + || true
+
+          # Verify java_bundle has runtime modules and TLS truststore
+          test -s "$OUT_DIR/java_bundle/lib/security/cacerts"
+          if [ ! -f "$OUT_DIR/java_bundle/lib/modules" ] && [ ! -d "$OUT_DIR/java_bundle/modules/java.base" ]; then
+            echo "ERROR: Neither lib/modules nor modules/java.base found in java_bundle!"
+            exit 1
+          fi
 
           ls -lh "$OUT_DIR/ios-arm64/lib/"
           ls -lh "$OUT_DIR/java_bundle/"
@@ -239,14 +296,16 @@ jobs:
           cp extension-host/build/libs/anitail-extension-host.jar "$APP_DIR/"
           cp -R ThirdParty/OpenJDK/java_bundle "$APP_DIR/"
 
-          # Hard verification gate: never produce an IPA without OpenJDK + host JAR
+          # Hard verification gate: never produce an IPA without OpenJDK + core static JNI libs + host JAR
           test -s "$APP_DIR/anitail-extension-host.jar"
-          test -d "$APP_DIR/java_bundle"
-          if ! nm -gU "$APP_DIR/Animetail" | grep -q "JNI_CreateJavaVM"; then
-            echo "ERROR: JNI_CreateJavaVM symbol missing from Animetail binary!"
-            exit 1
-          fi
-          echo "Verified: JNI_CreateJavaVM exported, anitail-extension-host.jar and java_bundle bundled."
+          test -s "$APP_DIR/java_bundle/lib/security/cacerts"
+          for sym in JNI_CreateJavaVM JNI_OnLoad_java JNI_OnLoad_zip JNI_OnLoad_net JNI_OnLoad_nio JNI_OnLoad_jimage; do
+            if ! nm -gU "$APP_DIR/Animetail" | grep -q "$sym"; then
+              echo "ERROR: Required OpenJDK symbol '$sym' missing from Animetail binary!"
+              exit 1
+            fi
+          done
+          echo "Verified: OpenJDK static JNI symbols exported, anitail-extension-host.jar and java_bundle bundled."
 
           mkdir -p build/ipa/Payload
           cp -R "$APP_DIR" build/ipa/Payload/

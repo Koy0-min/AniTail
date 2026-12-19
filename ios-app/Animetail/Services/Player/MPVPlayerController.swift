@@ -398,7 +398,7 @@ final class MPVPlayerController {
         }
         cArgs.withUnsafeMutableBufferPointer { buf in
             var constPtrs: [UnsafePointer<CChar>?] = buf.map { $0.map { UnsafePointer($0) } }
-            constPtrs.withUnsafeMutableBufferPointer { cBuf in
+            _ = constPtrs.withUnsafeMutableBufferPointer { cBuf in
                 mpv_command_async(handle, 0, cBuf.baseAddress)
             }
         }

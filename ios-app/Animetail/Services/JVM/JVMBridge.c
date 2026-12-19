@@ -211,35 +211,38 @@ int anitail_jvm_start(
     char opt_cp[1024];
     char opt_data[1024];
     char opt_tmp[1024];
+    char opt_user_home[1024];
+    char opt_truststore[1024];
     snprintf(opt_home, sizeof(opt_home), "-Djava.home=%s", java_home ? java_home : "");
     snprintf(opt_libpath, sizeof(opt_libpath), "-Djava.library.path=%s/lib", java_home ? java_home : "");
     snprintf(opt_cp, sizeof(opt_cp), "-Djava.class.path=%s", host_jar_path ? host_jar_path : "");
     snprintf(opt_data, sizeof(opt_data), "-Danitail.data.dir=%s", data_dir ? data_dir : "");
     snprintf(opt_tmp, sizeof(opt_tmp), "-Djava.io.tmpdir=%s", data_dir ? data_dir : "/tmp");
+    snprintf(opt_user_home, sizeof(opt_user_home), "-Duser.home=%s", data_dir ? data_dir : "/tmp");
+    snprintf(opt_truststore, sizeof(opt_truststore), "-Djavax.net.ssl.trustStore=%s/lib/security/cacerts", java_home ? java_home : "");
 
-    JavaVMOption options[9];
-    options[0].optionString = "-Xint"; /* Pure interpreter mode: works on stock iOS without JIT */
-    options[0].extraInfo = NULL;
-    options[1].optionString = "-Xmx256m";
-    options[1].extraInfo = NULL;
-    options[2].optionString = "-Xms32m";
-    options[2].extraInfo = NULL;
-    options[3].optionString = "-XX:-UseCompressedOops";
-    options[3].extraInfo = NULL;
-    options[4].optionString = opt_home;
-    options[4].extraInfo = NULL;
-    options[5].optionString = opt_libpath;
-    options[5].extraInfo = NULL;
-    options[6].optionString = opt_cp;
-    options[6].extraInfo = NULL;
-    options[7].optionString = opt_data;
-    options[7].extraInfo = NULL;
-    options[8].optionString = opt_tmp;
-    options[8].extraInfo = NULL;
+    JavaVMOption options[] = {
+        { "-Xint", NULL },                    /* Pure interpreter mode: works on stock iOS without JIT */
+        { "-Xmx256m", NULL },
+        { "-Xms32m", NULL },
+        { "-XX:+UseSerialGC", NULL },         /* Low memory footprint & minimal GC threads on iOS */
+        { "-XX:-UseCompressedOops", NULL },
+        { "-XX:-UsePerfData", NULL },         /* Avoid /tmp/hsperfdata mmap in iOS sandbox */
+        { "-XX:+DisableAttachMechanism", NULL }, /* Avoid /tmp/.java_pid socket in iOS sandbox */
+        { "-Djava.awt.headless=true", NULL },
+        { opt_home, NULL },
+        { opt_libpath, NULL },
+        { opt_cp, NULL },
+        { opt_data, NULL },
+        { opt_tmp, NULL },
+        { opt_user_home, NULL },
+        { opt_truststore, NULL },
+        { "-Djavax.net.ssl.trustStorePassword=changeit", NULL },
+    };
 
     JavaVMInitArgs vm_args;
     vm_args.version = JNI_VERSION_1_8;
-    vm_args.nOptions = 9;
+    vm_args.nOptions = (jint)(sizeof(options) / sizeof(options[0]));
     vm_args.options = options;
     vm_args.ignoreUnrecognized = 1;
 
