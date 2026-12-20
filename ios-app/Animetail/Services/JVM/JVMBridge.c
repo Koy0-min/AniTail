@@ -1,5 +1,6 @@
 #include "JVMBridge.h"
 
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <execinfo.h>
@@ -377,6 +378,42 @@ static pthread_t g_worker_thread;
 static bool g_worker_started = false;
 static JvmWorkerJob *g_pending_job = NULL;
 
+static void log_directory_listing(const char *label, const char *dir_path) {
+    DIR *dir = opendir(dir_path);
+    if (!dir) {
+        fprintf(stderr, "[JVMBridge]   ls %s (%s): FAILED (errno=%d: %s)\n",
+                label, dir_path, errno, strerror(errno));
+        fflush(stderr);
+        return;
+    }
+    fprintf(stderr, "[JVMBridge]   ls %s (%s):\n", label, dir_path);
+    struct dirent *ent;
+    int count = 0;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+            continue;
+        }
+        char full[1280];
+        snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
+        struct stat est;
+        if (stat(full, &est) == 0) {
+            if (S_ISDIR(est.st_mode)) {
+                fprintf(stderr, "[JVMBridge]     %s/\n", ent->d_name);
+            } else {
+                fprintf(stderr, "[JVMBridge]     %s (%lld bytes)\n", ent->d_name, (long long)est.st_size);
+            }
+        } else {
+            fprintf(stderr, "[JVMBridge]     %s\n", ent->d_name);
+        }
+        count++;
+    }
+    if (count == 0) {
+        fprintf(stderr, "[JVMBridge]     (empty)\n");
+    }
+    closedir(dir);
+    fflush(stderr);
+}
+
 static int worker_do_start(
     const char *java_home,
     const char *host_jar_path,
@@ -414,6 +451,13 @@ static int worker_do_start(
     }
     fprintf(stderr, "[JVMBridge]   lib/modules   = %s (%lld bytes)\n", modules_path, (long long)st.st_size);
     fflush(stderr);
+
+    char bundle_lib_dir[1024];
+    char bundle_conf_dir[1024];
+    snprintf(bundle_lib_dir, sizeof(bundle_lib_dir), "%s/lib", java_home);
+    snprintf(bundle_conf_dir, sizeof(bundle_conf_dir), "%s/conf", java_home);
+    log_directory_listing("java_bundle/lib", bundle_lib_dir);
+    log_directory_listing("java_bundle/conf", bundle_conf_dir);
 
     if (host_jar_path && host_jar_path[0] != '\0') {
         struct stat jst;

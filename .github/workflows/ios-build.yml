@@ -340,6 +340,21 @@ jobs:
           ls -lh "$OUT_DIR/ios-arm64/lib/"
           ls -lh "$OUT_DIR/java_bundle/lib/"
 
+      - name: Populate JDK support files in java_bundle (tzdb.dat, conf, security)
+        run: |
+          set -euo pipefail
+          SRC_JDK="$(brew --prefix openjdk 2>/dev/null || true)/libexec/openjdk.jdk/Contents/Home"
+          [ -f "$SRC_JDK/lib/tzdb.dat" ] || SRC_JDK="$JAVA_HOME"
+          B="ios-app/ThirdParty/OpenJDK/java_bundle"
+          mkdir -p "$B/lib/security" "$B/conf"
+          cp -n "$SRC_JDK/lib/tzdb.dat" "$B/lib/" || true
+          [ -f "$SRC_JDK/lib/currency.data" ] && cp -n "$SRC_JDK/lib/currency.data" "$B/lib/" || true
+          cp -n "$SRC_JDK/lib/security/default.policy" "$B/lib/security/" || true
+          cp -Rn "$SRC_JDK/conf/." "$B/conf/" || true
+          test -s "$B/lib/tzdb.dat"
+          echo "Populated java_bundle support files from: $SRC_JDK"
+          ls -la "$B/lib" "$B/conf"
+
       - name: Select Xcode
         run: |
           xcodebuild -version
