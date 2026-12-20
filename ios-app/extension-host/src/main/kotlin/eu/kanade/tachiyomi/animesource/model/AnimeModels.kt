@@ -102,6 +102,12 @@ open class Video(
     val audioTracks: List<Track> = emptyList(),
 )
 
+open class HttpServer {
+    open val url: String = ""
+    open fun start() {}
+    open fun stop() {}
+}
+
 data class AnimesPage(
     val animes: List<SAnime>,
     val hasNextPage: Boolean,

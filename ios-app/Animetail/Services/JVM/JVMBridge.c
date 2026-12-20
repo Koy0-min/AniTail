@@ -523,6 +523,10 @@ static int worker_do_start(
     JavaVMOption options[] = {
         { "-Xint", NULL },
         { "-Xshare:off", NULL },
+        { "-Xverify:none", NULL },
+        { "-XX:+UnlockDiagnosticVMOptions", NULL },
+        { "-XX:-BytecodeVerificationLocal", NULL },
+        { "-XX:-BytecodeVerificationRemote", NULL },
         { "-Xss4m", NULL },
         { "-Xmx256m", NULL },
         { "-Xms32m", NULL },
