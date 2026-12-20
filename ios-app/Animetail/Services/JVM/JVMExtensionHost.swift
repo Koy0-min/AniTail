@@ -170,23 +170,28 @@ final class JVMExtensionHost {
     @MainActor
     func ensureStarted() async throws {
         if isStarted { return }
-        guard anitail_jvm_is_available_at(javaHomeBundleURL?.path ?? "") else {
+        let javaHomePath = javaHomeBundleURL?.path ?? Bundle.main.bundlePath
+        AppLogger.shared.info("ensureStarted(): javaHome=\(javaHomePath)", category: "JVM")
+
+        guard anitail_jvm_is_available_at(javaHomePath) else {
+            AppLogger.shared.error("JVM runtime not bundled at \(javaHomePath)", category: "JVM")
             throw JVMHostError.runtimeNotBundled
         }
         guard let hostJar = hostJarBundleURL else {
+            AppLogger.shared.error("anitail-extension-host.jar missing from bundle", category: "JVM")
             throw JVMHostError.hostJarMissing
         }
-        let javaHomePath = javaHomeBundleURL?.path ?? Bundle.main.bundlePath
         let dataDirPath = baseDir.path
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             queue.async {
-                var errBuf = [CChar](repeating: 0, count: 512)
+                var errBuf = [CChar](repeating: 0, count: 1024)
                 let rc = anitail_jvm_start(javaHomePath, hostJar.path, dataDirPath, &errBuf, Int32(errBuf.count))
                 if rc == 0 {
                     cont.resume()
                 } else {
                     let msg = String(cString: errBuf)
+                    AppLogger.shared.error("anitail_jvm_start failed (rc=\(rc)): \(msg)", category: "JVM")
                     cont.resume(throwing: JVMHostError.startFailed(msg))
                 }
             }
@@ -194,17 +199,151 @@ final class JVMExtensionHost {
 
         isStarted = true
         statusMessage = "OpenJDK Zero running (-Xint)"
+        AppLogger.shared.info("Embedded JVM started successfully", category: "JVM")
 
         // Reload previously installed `.jar` plugins into the JVM
         for ext in installedExtensions {
             let jarPath = jarsDir.appendingPathComponent(ext.jarFileName).path
             if FileManager.default.fileExists(atPath: jarPath) {
+                AppLogger.shared.debug("Reloading installed JAR: \(ext.pkgName)", category: "JVM")
                 _ = try? await dispatch(op: "loadJar", params: [
                     "jarPath": jarPath,
                     "pkgName": ext.pkgName,
                 ])
             }
         }
+    }
+
+    // MARK: - Boot Self-Test (Steps a -> d)
+
+    /// Step (a): Start the VM on the dedicated 24 MB stack thread and read `System.getProperty("java.version")`.
+    @MainActor
+    func selfTestStepA_StartAndJavaVersion() async throws -> String {
+        try await ensureStarted()
+        return try await withCheckedThrowingContinuation { cont in
+            queue.async {
+                var outBuf = [CChar](repeating: 0, count: 256)
+                var errBuf = [CChar](repeating: 0, count: 1024)
+                let rc = anitail_jvm_get_java_version(&outBuf, Int32(outBuf.count), &errBuf, Int32(errBuf.count))
+                if rc == 0 {
+                    let ver = String(cString: outBuf)
+                    AppLogger.shared.info("Self-test (a) PASS: java.version=\(ver)", category: "JVM")
+                    cont.resume(returning: ver)
+                } else {
+                    let msg = String(cString: errBuf)
+                    AppLogger.shared.error("Self-test (a) FAIL: \(msg)", category: "JVM")
+                    cont.resume(throwing: JVMHostError.hostError(msg.isEmpty ? "Failed to read java.version (rc=\(rc))" : msg))
+                }
+            }
+        }
+    }
+
+    /// Step (b): Load `AniTailExtensionHost` from `anitail-extension-host.jar` and call `selfTestPing()` -> `"ok"`.
+    @MainActor
+    func selfTestStepB_HostClassPing() async throws -> String {
+        try await ensureStarted()
+        return try await withCheckedThrowingContinuation { cont in
+            queue.async {
+                var outBuf = [CChar](repeating: 0, count: 256)
+                var errBuf = [CChar](repeating: 0, count: 1024)
+                let rc = anitail_jvm_selftest_host_ping(&outBuf, Int32(outBuf.count), &errBuf, Int32(errBuf.count))
+                if rc == 0 {
+                    let val = String(cString: outBuf)
+                    AppLogger.shared.info("Self-test (b) PASS: selfTestPing()=\(val)", category: "JVM")
+                    cont.resume(returning: val)
+                } else {
+                    let msg = String(cString: errBuf)
+                    AppLogger.shared.error("Self-test (b) FAIL: \(msg)", category: "JVM")
+                    cont.resume(throwing: JVMHostError.hostError(msg.isEmpty ? "selfTestPing failed (rc=\(rc))" : msg))
+                }
+            }
+        }
+    }
+
+    /// Step (c): Download one small extension APK and convert it to a JAR without loading classes.
+    @MainActor
+    func selfTestStepC_ConvertSmallApk(entry: RepoExtensionEntry) async throws -> (jarPath: String, pkgName: String, apkBytes: Int, jarBytes: Int) {
+        try await ensureStarted()
+        guard let pkgName = entry.pkgName, !pkgName.isEmpty,
+              let apkName = entry.apkName, !apkName.isEmpty,
+              let repoURL = URL(string: entry.repoURL)
+        else {
+            throw JVMHostError.invalidAPKURL
+        }
+
+        let apkURL = repoURL.deletingLastPathComponent()
+            .appendingPathComponent("apk")
+            .appendingPathComponent(apkName)
+
+        AppLogger.shared.info("Self-test (c): downloading \(apkName) from \(apkURL.absoluteString)", category: "JVM")
+        var req = URLRequest(url: apkURL)
+        req.timeoutInterval = 60
+        req.setValue("AniTail-iOS/0.5", forHTTPHeaderField: "User-Agent")
+        let (apkData, response) = try await URLSession.shared.data(for: req)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw JVMHostError.downloadFailed(http.statusCode)
+        }
+
+        let tempAPK = FileManager.default.temporaryDirectory
+            .appendingPathComponent("selftest-\(pkgName)-\(UUID().uuidString).apk")
+        try apkData.write(to: tempAPK, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tempAPK) }
+
+        let destJar = FileManager.default.temporaryDirectory
+            .appendingPathComponent("selftest-\(pkgName).jar")
+        try? FileManager.default.removeItem(at: destJar)
+
+        AppLogger.shared.info("Self-test (c): converting \(apkData.count) byte APK to JAR...", category: "JVM")
+        let raw = try await dispatch(op: "convertApkOnly", params: [
+            "apkPath": tempAPK.path,
+            "jarPath": destJar.path,
+        ])
+
+        struct ConvertResp: Decodable {
+            let ok: Bool
+            let error: String?
+            let jarPath: String?
+            let jarBytes: Int?
+        }
+
+        let parsed = try JSONDecoder().decode(ConvertResp.self, from: raw)
+        guard parsed.ok else {
+            let err = parsed.error ?? "convertApkOnly failed."
+            AppLogger.shared.error("Self-test (c) FAIL: \(err)", category: "JVM")
+            throw JVMHostError.hostError(err)
+        }
+
+        let outPath = parsed.jarPath ?? destJar.path
+        let outBytes = parsed.jarBytes ?? 0
+        AppLogger.shared.info("Self-test (c) PASS: JAR written (\(outBytes) bytes)", category: "JVM")
+        return (outPath, pkgName, apkData.count, outBytes)
+    }
+
+    /// Step (d): Load the converted JAR and list its discovered sources.
+    @MainActor
+    func selfTestStepD_LoadJarAndListSources(jarPath: String, pkgName: String) async throws -> [JVMSourceDescriptor] {
+        try await ensureStarted()
+        AppLogger.shared.info("Self-test (d): loading JAR \(jarPath)...", category: "JVM")
+        let raw = try await dispatch(op: "loadJar", params: [
+            "jarPath": jarPath,
+            "pkgName": pkgName,
+        ])
+
+        struct LoadResp: Decodable {
+            let ok: Bool
+            let error: String?
+            let sources: [JVMSourceDescriptor]?
+        }
+
+        let parsed = try JSONDecoder().decode(LoadResp.self, from: raw)
+        guard parsed.ok else {
+            let err = parsed.error ?? "loadJar failed."
+            AppLogger.shared.error("Self-test (d) FAIL: \(err)", category: "JVM")
+            throw JVMHostError.hostError(err)
+        }
+        let sources = parsed.sources ?? []
+        AppLogger.shared.info("Self-test (d) PASS: \(sources.count) source(s) discovered", category: "JVM")
+        return sources
     }
 
     // MARK: - Install `.apk` -> `.jar`

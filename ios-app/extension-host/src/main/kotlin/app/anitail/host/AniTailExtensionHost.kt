@@ -53,6 +53,13 @@ object AniTailExtensionHost {
         initialized = true
     }
 
+    /// Trivial zero-dependency method for Boot Self-Test Step (b).
+    @JvmStatic
+    fun selfTestPing(): String {
+        println("[AniTailHost] selfTestPing() -> ok")
+        return "ok"
+    }
+
     @JvmStatic
     fun dispatch(requestJson: String): String {
         return try {
@@ -60,7 +67,10 @@ object AniTailExtensionHost {
             val dataDir = req.get("dataDir")?.takeIf { !it.isJsonNull }?.asString
             ensureInitialized(dataDir)
 
-            when (val op = req.get("op")?.asString ?: "") {
+            val op = req.get("op")?.asString ?: ""
+            println("[AniTailHost] dispatch op=$op")
+
+            when (op) {
                 "ping" -> okResponse(
                     mapOf(
                         "javaVersion" to (System.getProperty("java.version") ?: "unknown"),
@@ -69,6 +79,7 @@ object AniTailExtensionHost {
                     )
                 )
 
+                "convertApkOnly" -> handleConvertApkOnly(req)
                 "installApk" -> handleInstallApk(req)
                 "loadJar" -> handleLoadJar(req)
 
@@ -91,11 +102,29 @@ object AniTailExtensionHost {
                 else -> errorResponse("Unknown op: $op")
             }
         } catch (t: Throwable) {
+            t.printStackTrace(System.err)
             errorResponse("${t.javaClass.simpleName}: ${t.message ?: "unknown error"}")
         }
     }
 
     // MARK: - APK -> JAR installation & plugin loading
+
+    private fun handleConvertApkOnly(req: JsonObject): String {
+        val apkPath = req.get("apkPath").asString
+        val jarPath = req.get("jarPath").asString
+
+        val apkFile = File(apkPath)
+        val jarFile = File(jarPath)
+        println("[AniTailHost] convertApkOnly: ${apkFile.name} (${apkFile.length()} bytes) -> ${jarFile.name}")
+        DexToJarConverter.convertApkToJar(apkFile, jarFile)
+        println("[AniTailHost] convertApkOnly complete: ${jarFile.length()} bytes")
+        return okResponse(
+            mapOf(
+                "jarPath" to jarFile.absolutePath,
+                "jarBytes" to jarFile.length(),
+            )
+        )
+    }
 
     private fun handleInstallApk(req: JsonObject): String {
         val apkPath = req.get("apkPath").asString
@@ -104,9 +133,11 @@ object AniTailExtensionHost {
 
         val apkFile = File(apkPath)
         val jarFile = File(jarPath)
+        println("[AniTailHost] installApk: ${apkFile.name} (${apkFile.length()} bytes) pkg=$pkgName")
         DexToJarConverter.convertApkToJar(apkFile, jarFile)
 
         val discovered = loadSourcesFromJar(jarFile, pkgName)
+        println("[AniTailHost] installApk loaded ${discovered.size} source(s) for $pkgName")
         return okResponse(
             mapOf(
                 "jarPath" to jarFile.absolutePath,
@@ -119,7 +150,9 @@ object AniTailExtensionHost {
     private fun handleLoadJar(req: JsonObject): String {
         val jarPath = req.get("jarPath").asString
         val pkgName = req.get("pkgName")?.takeIf { !it.isJsonNull }?.asString ?: ""
+        println("[AniTailHost] loadJar: $jarPath pkg=$pkgName")
         val discovered = loadSourcesFromJar(File(jarPath), pkgName)
+        println("[AniTailHost] loadJar discovered ${discovered.size} source(s)")
         return okResponse(
             mapOf(
                 "jarPath" to jarPath,

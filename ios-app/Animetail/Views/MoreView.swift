@@ -52,6 +52,9 @@ struct MoreView: View {
                     NavigationLink { SettingsView(page: .about) } label: {
                         MoreRow(title: "About", icon: "info.circle")
                     }
+                    NavigationLink { LogsView() } label: {
+                        MoreRow(title: "Logs", subtitle: "App & JVM diagnostic logs", icon: "doc.text.magnifyingglass")
+                    }
                     Button {
                         if let url = URL(string: "https://aniyomi.org/docs/guides/troubleshooting/") { openURL(url) }
                     } label: {

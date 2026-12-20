@@ -10,6 +10,13 @@ struct AnimetailApp: App {
     @State private var downloads = DownloadManager()
     @State private var history = HistoryStore()
 
+    init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let jvmLogURL = docs.appendingPathComponent("jvm.log")
+        _ = anitail_jvm_redirect_stdio(jvmLogURL.path)
+        AppLogger.shared.install()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -26,7 +33,12 @@ struct AnimetailApp: App {
                         await tracking.refreshUsername()
                     }
                     if jvmHost.isRuntimeAvailable && !jvmHost.installedExtensions.isEmpty {
-                        try? await jvmHost.ensureStarted()
+                        AppLogger.shared.info("Auto-starting JVM host for \(jvmHost.installedExtensions.count) installed extension(s)", category: "JVM")
+                        do {
+                            try await jvmHost.ensureStarted()
+                        } catch {
+                            AppLogger.shared.error("JVM auto-start failed: \(error.localizedDescription)", category: "JVM")
+                        }
                     }
                 }
         }

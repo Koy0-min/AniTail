@@ -174,6 +174,9 @@ struct SettingsView: View {
             NavigationLink { dataSettingsPage } label: {
                 MoreRow(title: "Data and storage", subtitle: "Manual & automatic backups, storage space", icon: "externaldrive")
             }
+            NavigationLink { LogsView() } label: {
+                MoreRow(title: "Logs", subtitle: "App & JVM diagnostic logs, crash reports", icon: "doc.text.magnifyingglass")
+            }
             NavigationLink { aboutSettingsPage } label: {
                 MoreRow(title: "About", icon: "info.circle")
             }
