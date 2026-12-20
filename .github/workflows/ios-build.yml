@@ -263,11 +263,15 @@ jobs:
           echo "Verifying W^X Zero stubs in libjvm.a:"
           nm -gU "$OUT_DIR/ios-arm64/lib/libjvm.a" | grep -E "DefaultWXWriteMode|_jit_exec_enabled|thread_wx_enable_write_impl" || true
           echo "Verifying JAVA_HOME override patch in libjvm.a:"
-          if ! strings "$OUT_DIR/ios-arm64/lib/libjvm.a" | grep -q "JAVA_HOME override active"; then
+          strings "$OUT_DIR/ios-arm64/lib/libjvm.a" > "$RUNNER_TEMP/libjvm_strings.txt"
+          PATCH_MATCHES=$(grep -c "JAVA_HOME override active" "$RUNNER_TEMP/libjvm_strings.txt" || true)
+          if [ "$PATCH_MATCHES" -lt 1 ]; then
             echo "ERROR: 'JAVA_HOME override active' string missing from compiled libjvm.a!"
             exit 1
           fi
-          echo "Verified: 'JAVA_HOME override active' is present in libjvm.a."
+          echo "Verified: found $PATCH_MATCHES match(es) in libjvm.a:"
+          grep -m 3 "JAVA_HOME override active" "$RUNNER_TEMP/libjvm_strings.txt"
+          rm -f "$RUNNER_TEMP/libjvm_strings.txt"
 
           JDK_DIR="build/ios-aarch64-zero-release/jdk"
           [ -d "$JDK_DIR/lib" ] && cp -RL "$JDK_DIR/lib" "$OUT_DIR/java_bundle/" || true
