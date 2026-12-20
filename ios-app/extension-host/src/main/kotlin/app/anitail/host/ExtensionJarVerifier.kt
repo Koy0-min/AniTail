@@ -170,8 +170,8 @@ object ExtensionJarVerifier {
 
         for ((ref, caller) in externalMethodRefs) {
             if (ref.ownerInternal in polymorphicOwners) continue
-            val ownerClass = resolvedClasses[ref.ownerInternal]
-                ?: if (ref.ownerInternal in jarInternalNames) resolveClass(ref.ownerInternal, caller) else null
+            val ownerClass: Class<*> = resolvedClasses[ref.ownerInternal]
+                ?: (if (ref.ownerInternal in jarInternalNames) resolveClass(ref.ownerInternal, caller) else null)
                 ?: continue
             checkedMethods++
             val found = if (ref.name == "<init>") {
