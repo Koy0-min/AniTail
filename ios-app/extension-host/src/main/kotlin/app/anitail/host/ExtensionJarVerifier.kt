@@ -126,7 +126,7 @@ object ExtensionJarVerifier {
                                 if (owner == null || name == null || desc == null) return
                                 if (name == "<clinit>") return
                                 recordClassInternal(owner, methodCaller)
-                                if (owner !in jarInternalNames && !owner.startsWith("[")) {
+                                if (!owner.startsWith("[")) {
                                     externalMethodRefs.putIfAbsent(MethodRef(owner, name, desc), methodCaller)
                                 }
                             }
@@ -150,13 +150,19 @@ object ExtensionJarVerifier {
         val resolvedClasses = HashMap<String, Class<*>>()
         val missingClasses = ArrayList<String>()
 
-        for ((internalName, caller) in externalClassRefs) {
+        fun resolveClass(internalName: String, caller: String): Class<*>? {
+            resolvedClasses[internalName]?.let { return it }
             val binaryName = internalName.replace('/', '.')
-            try {
-                resolvedClasses[internalName] = Class.forName(binaryName, false, loader)
+            return try {
+                Class.forName(binaryName, false, loader).also { resolvedClasses[internalName] = it }
             } catch (t: Throwable) {
                 missingClasses.add("$binaryName (referenced by $caller) -> ${t.javaClass.simpleName}: ${t.message}")
+                null
             }
+        }
+
+        for ((internalName, caller) in externalClassRefs) {
+            resolveClass(internalName, caller)
         }
 
         val missingMethods = ArrayList<String>()
@@ -164,7 +170,9 @@ object ExtensionJarVerifier {
 
         for ((ref, caller) in externalMethodRefs) {
             if (ref.ownerInternal in polymorphicOwners) continue
-            val ownerClass = resolvedClasses[ref.ownerInternal] ?: continue
+            val ownerClass = resolvedClasses[ref.ownerInternal]
+                ?: if (ref.ownerInternal in jarInternalNames) resolveClass(ref.ownerInternal, caller) else null
+                ?: continue
             checkedMethods++
             val found = if (ref.name == "<init>") {
                 hasConstructor(ownerClass, ref.descriptor)

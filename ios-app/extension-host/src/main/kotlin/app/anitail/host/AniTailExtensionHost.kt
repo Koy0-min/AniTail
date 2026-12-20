@@ -14,9 +14,11 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.MangaSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
 import eu.kanade.tachiyomi.source.model.FilterList
+import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -327,25 +329,25 @@ object AniTailExtensionHost {
     }
 
     private fun handleMangaDetails(req: JsonObject): String {
-        val src = requireMangaSource(req.get("sourceId").asString)
+        val src = requireMangaSource(req.get("sourceId").asString) as MangaSource
         val manga = SManga.create().apply {
             url = req.get("url").asString
             title = req.get("title")?.asString ?: ""
         }
-        val details = runBlocking { src.getMangaDetails(manga) }
+        val details: SManga = runBlocking { src.getMangaDetails(manga) }
         return okResponse(mapOf("manga" to serializeManga(details)))
     }
 
     private fun handleChapterList(req: JsonObject): String {
-        val src = requireMangaSource(req.get("sourceId").asString)
+        val src = requireMangaSource(req.get("sourceId").asString) as MangaSource
         val manga = SManga.create().apply {
             url = req.get("url").asString
             title = req.get("title")?.asString ?: ""
         }
-        val chapters = runBlocking { src.getChapterList(manga) }
+        val chapters: List<SChapter> = runBlocking { src.getChapterList(manga) }
         return okResponse(
             mapOf(
-                "chapters" to chapters.map { ch ->
+                "chapters" to chapters.map { ch: SChapter ->
                     mapOf(
                         "url" to ch.url,
                         "name" to ch.name,
@@ -359,18 +361,18 @@ object AniTailExtensionHost {
     }
 
     private fun handlePageList(req: JsonObject): String {
-        val src = requireMangaSource(req.get("sourceId").asString)
+        val src = requireMangaSource(req.get("sourceId").asString) as MangaSource
         val chapter = SChapter.create().apply {
             url = req.get("chapterUrl").asString
             name = req.get("chapterName")?.asString ?: ""
         }
-        val pages = runBlocking { src.getPageList(chapter) }
+        val pages: List<Page> = runBlocking { src.getPageList(chapter) }
         val headersMap = (src as? HttpSource)?.headers?.toMultimap()?.mapValues { it.value.joinToString(", ") }
             ?: emptyMap()
         return okResponse(
             mapOf(
                 "headers" to headersMap,
-                "pages" to pages.map { p ->
+                "pages" to pages.map { p: Page ->
                     mapOf(
                         "index" to p.index,
                         "url" to (p.imageUrl ?: p.url),
