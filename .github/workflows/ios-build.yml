@@ -175,13 +175,47 @@ jobs:
 
           # Patch os::init_system_properties_values() in os_bsd.cpp to honor JAVA_HOME
           # when statically linked into an iOS .app bundle (fail loudly if anchor is missing).
-          python3 - << 'PYEOF'
+          cat << 'INJEOF' > "$RUNNER_TEMP/java_home_override.inc"
+
+            {
+              const char* env_java_home = ::getenv("JAVA_HOME");
+              if (env_java_home != nullptr && env_java_home[0] != 0) {
+                char mod_path[2048];
+                os::snprintf(mod_path, sizeof(mod_path), "%s/lib/modules", env_java_home);
+                if (::access(mod_path, R_OK) == 0) {
+                  char dll_dir[2048];
+                  os::snprintf(dll_dir, sizeof(dll_dir), "%s/lib", env_java_home);
+                  ::fprintf(stderr, "[HotSpot] JAVA_HOME override active: %s (modules=%s)\n", env_java_home, mod_path);
+                  ::fflush(stderr);
+                  Arguments::set_java_home(env_java_home);
+                  Arguments::set_dll_dir(dll_dir);
+                  Arguments::set_library_path(dll_dir);
+                  if (!os::set_boot_path('/', ':')) {
+                    int saved_errno = errno;
+                    ::fprintf(stderr, "[HotSpot] JAVA_HOME override: set_boot_path failed for '%s' (errno=%d: %s)\n", mod_path, saved_errno, ::strerror(saved_errno));
+                    ::fflush(stderr);
+                    vm_exit_during_initialization("Failed setting boot class path.", nullptr);
+                  }
+                  return;
+                } else {
+                  int saved_errno = errno;
+                  ::fprintf(stderr, "[HotSpot] JAVA_HOME override skipped: access('%s', R_OK) failed (errno=%d: %s)\n", mod_path, saved_errno, ::strerror(saved_errno));
+                  ::fflush(stderr);
+                }
+              }
+            }
+          INJEOF
+
+          python3 - "$RUNNER_TEMP/java_home_override.inc" << 'PYEOF'
           import pathlib, re, sys
 
           bsd_cpp = pathlib.Path("src/hotspot/os/bsd/os_bsd.cpp")
           if not bsd_cpp.is_file():
               print(f"ERROR: {bsd_cpp} not found", file=sys.stderr)
               sys.exit(1)
+
+          inc_path = pathlib.Path(sys.argv[1])
+          injection = inc_path.read_text()
 
           src = bsd_cpp.read_text()
           pattern = re.compile(r"void\s+os::init_system_properties_values\s*\(\s*\)\s*\{")
@@ -190,44 +224,18 @@ jobs:
               print(f"ERROR: Expected 1 match for os::init_system_properties_values() in {bsd_cpp}, found {len(matches)}", file=sys.stderr)
               sys.exit(1)
 
-          injection = '''
-            {
-              const char* env_java_home = ::getenv("JAVA_HOME");
-              if (env_java_home != nullptr && env_java_home[0] != '\0') {
-                char mod_path[2048];
-                ::snprintf(mod_path, sizeof(mod_path), "%s/lib/modules", env_java_home);
-                if (::access(mod_path, R_OK) == 0) {
-                  char dll_dir[2048];
-                  ::snprintf(dll_dir, sizeof(dll_dir), "%s/lib", env_java_home);
-                  ::fprintf(stderr, "[HotSpot] JAVA_HOME override active: %s (modules=%s)\n", env_java_home, mod_path);
-                  ::fflush(stderr);
-                  Arguments::set_java_home(env_java_home);
-                  Arguments::set_dll_dir(dll_dir);
-                  Arguments::set_library_path(dll_dir);
-                  if (!os::set_boot_path('/', ':')) {
-                    int saved_errno = errno;
-                    ::fprintf(stderr, "[HotSpot] JAVA_HOME override: set_boot_path failed for '%s' (errno=%d: %s)\n",
-                              mod_path, saved_errno, ::strerror(saved_errno));
-                    ::fflush(stderr);
-                    vm_exit_during_initialization("Failed setting boot class path.", nullptr);
-                  }
-                  return;
-                } else {
-                  int saved_errno = errno;
-                  ::fprintf(stderr, "[HotSpot] JAVA_HOME override skipped: access('%s', R_OK) failed (errno=%d: %s)\n",
-                            mod_path, saved_errno, ::strerror(saved_errno));
-                  ::fflush(stderr);
-                }
-              }
-            }
-          '''
+          for lineno, line in enumerate(injection.splitlines(), 1):
+              assert line.count('"') % 2 == 0, f"Unclosed string literal in injected line {lineno}: {line!r}"
 
           m = matches[0]
           patched = src[:m.end()] + injection + src[m.end():]
+          assert "\x00" not in patched, "NUL byte found in patched os_bsd.cpp"
           assert "JAVA_HOME override active" in patched, "Patch verification failed"
           bsd_cpp.write_text(patched)
           print(f"Successfully patched os::init_system_properties_values() in {bsd_cpp}")
           PYEOF
+
+          sed -n '355,390p' src/hotspot/os/bsd/os_bsd.cpp
 
           sh configure \
             --disable-warnings-as-errors \
