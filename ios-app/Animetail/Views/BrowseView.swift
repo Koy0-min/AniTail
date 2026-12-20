@@ -44,6 +44,13 @@ struct BrowseView: View {
             }
             .navigationTitle("Browse")
             .navigationDestination(for: Anime.self) { AnimeDetailView(anime: $0) }
+            .task {
+                if jvmHost.isRuntimeAvailable,
+                   !jvmHost.isStarted,
+                   jvmHost.installedExtensions.contains(where: { $0.sources.isEmpty }) {
+                    try? await jvmHost.ensureStarted()
+                }
+            }
         }
     }
 

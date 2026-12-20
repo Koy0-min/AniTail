@@ -6,21 +6,22 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
-import eu.kanade.tachiyomi.animesource.AnimeHttpSource
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.AnimeSourceFactory
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.CatalogueSource
-import eu.kanade.tachiyomi.source.HttpSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
 import java.io.File
@@ -47,9 +48,14 @@ object AniTailExtensionHost {
         val dir = dataDir ?: System.getProperty("anitail.data.dir") ?: System.getProperty("java.io.tmpdir")
         val app = Application(dir)
         val network = NetworkHelper()
+        val json = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+        }
         Injekt.addSingleton(app)
         Injekt.addSingleton<Context>(app)
         Injekt.addSingleton(network)
+        Injekt.addSingleton(json)
         initialized = true
     }
 
@@ -175,6 +181,11 @@ object AniTailExtensionHost {
 
         val isAnimePkg = pkgName.startsWith("eu.kanade.tachiyomi.animeextension.")
         val discovered = mutableListOf<Map<String, Any>>()
+        var scannedClasses = 0
+        val skippedPrefixes = listOf(
+            "kotlin.", "kotlinx.", "okhttp3.", "okio.", "org.jsoup.",
+            "rx.", "com.google.", "androidx.", "android.", "java.", "javax."
+        )
 
         ZipFile(jarFile).use { zip ->
             val entries = zip.entries()
@@ -182,11 +193,16 @@ object AniTailExtensionHost {
                 val entry = entries.nextElement()
                 if (entry.isDirectory || !entry.name.endsWith(".class") || entry.name.contains('$')) continue
                 val className = entry.name.removeSuffix(".class").replace('/', '.')
-                if (!className.startsWith("eu.kanade.tachiyomi.")) continue
+                if (skippedPrefixes.any { className.startsWith(it) }) continue
+                val matchesPkg = className.startsWith("eu.kanade.tachiyomi.") ||
+                    (pkgName.isNotEmpty() && className.startsWith(pkgName))
+                if (!matchesPkg) continue
+                scannedClasses++
 
                 val clazz = try {
                     Class.forName(className, false, loader)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    System.err.println("[AniTailHost] loadSourcesFromJar: failed to load $className -> ${t.javaClass.name}: ${t.message}")
                     continue
                 }
                 if (clazz.isInterface || java.lang.reflect.Modifier.isAbstract(clazz.modifiers)) continue
@@ -213,11 +229,12 @@ object AniTailExtensionHost {
                             registerMangaSource(src, discovered)
                         }
                     }
-                } catch (_: Throwable) {
-                    // Skip helper classes without no-arg constructors
+                } catch (t: Throwable) {
+                    System.err.println("[AniTailHost] loadSourcesFromJar: failed to instantiate $className -> ${t.javaClass.name}: ${t.message}")
                 }
             }
         }
+        println("[AniTailHost] loadSourcesFromJar: scanned $scannedClasses candidate class(es), registered ${discovered.size} source(s)")
         return discovered
     }
 

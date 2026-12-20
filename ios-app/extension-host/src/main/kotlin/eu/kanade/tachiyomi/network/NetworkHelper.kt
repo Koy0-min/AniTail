@@ -1,16 +1,9 @@
 package eu.kanade.tachiyomi.network
 
-import okhttp3.CacheControl
-import okhttp3.Call
 import okhttp3.Cookie
 import okhttp3.CookieJar
-import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody
-import okhttp3.Response
-import rx.Observable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -44,50 +37,4 @@ open class NetworkHelper {
 
     open val cloudflareClient: OkHttpClient
         get() = client
-}
-
-private val DEFAULT_HEADERS = Headers.Builder().build()
-private val DEFAULT_CACHE_CONTROL = CacheControl.Builder().maxAge(10, TimeUnit.MINUTES).build()
-
-fun GET(
-    url: String,
-    headers: Headers = DEFAULT_HEADERS,
-    cache: CacheControl = DEFAULT_CACHE_CONTROL,
-): Request = Request.Builder()
-    .url(url)
-    .headers(headers)
-    .cacheControl(cache)
-    .build()
-
-fun GET(
-    url: HttpUrl,
-    headers: Headers = DEFAULT_HEADERS,
-    cache: CacheControl = DEFAULT_CACHE_CONTROL,
-): Request = Request.Builder()
-    .url(url)
-    .headers(headers)
-    .cacheControl(cache)
-    .build()
-
-fun POST(
-    url: String,
-    headers: Headers = DEFAULT_HEADERS,
-    body: RequestBody,
-    cache: CacheControl = DEFAULT_CACHE_CONTROL,
-): Request = Request.Builder()
-    .url(url)
-    .post(body)
-    .headers(headers)
-    .cacheControl(cache)
-    .build()
-
-fun Call.asObservable(): Observable<Response> = Observable.fromCallable { execute() }
-
-fun Call.asObservableSuccess(): Observable<Response> = Observable.fromCallable {
-    val resp = execute()
-    if (!resp.isSuccessful) {
-        resp.close()
-        throw IllegalStateException("HTTP error ${resp.code}")
-    }
-    resp
 }

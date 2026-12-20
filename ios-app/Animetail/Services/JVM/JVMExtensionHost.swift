@@ -201,16 +201,45 @@ final class JVMExtensionHost {
         statusMessage = "OpenJDK Zero running (-Xint)"
         AppLogger.shared.info("Embedded JVM started successfully", category: "JVM")
 
-        // Reload previously installed `.jar` plugins into the JVM
-        for ext in installedExtensions {
+        // Reload previously installed `.jar` plugins into the JVM and refresh discovered sources
+        struct ReloadResp: Decodable {
+            let ok: Bool
+            let kind: JVMExtensionKind?
+            let sources: [JVMSourceDescriptor]?
+        }
+        var metadataChanged = false
+        for idx in installedExtensions.indices {
+            let ext = installedExtensions[idx]
             let jarPath = jarsDir.appendingPathComponent(ext.jarFileName).path
-            if FileManager.default.fileExists(atPath: jarPath) {
-                AppLogger.shared.debug("Reloading installed JAR: \(ext.pkgName)", category: "JVM")
-                _ = try? await dispatch(op: "loadJar", params: [
-                    "jarPath": jarPath,
-                    "pkgName": ext.pkgName,
-                ])
+            guard FileManager.default.fileExists(atPath: jarPath) else { continue }
+            AppLogger.shared.debug("Reloading installed JAR: \(ext.pkgName)", category: "JVM")
+            if let raw = try? await dispatch(op: "loadJar", params: [
+                "jarPath": jarPath,
+                "pkgName": ext.pkgName,
+            ]),
+               let parsed = try? JSONDecoder().decode(ReloadResp.self, from: raw),
+               parsed.ok,
+               let refreshed = parsed.sources,
+               !refreshed.isEmpty,
+               refreshed != ext.sources
+            {
+                installedExtensions[idx] = InstalledJVMExtension(
+                    pkgName: ext.pkgName,
+                    name: ext.name,
+                    version: ext.version,
+                    language: ext.language,
+                    iconURL: ext.iconURL,
+                    kind: parsed.kind ?? ext.kind,
+                    jarFileName: ext.jarFileName,
+                    sources: refreshed,
+                    installedAt: ext.installedAt
+                )
+                metadataChanged = true
+                AppLogger.shared.info("Refreshed \(refreshed.count) source(s) for \(ext.pkgName)", category: "JVM")
             }
+        }
+        if metadataChanged {
+            saveMetadata()
         }
     }
 

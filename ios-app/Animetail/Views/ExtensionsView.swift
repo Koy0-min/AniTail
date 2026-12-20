@@ -359,10 +359,17 @@ struct ExtensionsView: View {
                     return
                 }
                 let installed = try await jvmHost.installFromRepoEntry(entry)
-                presentAlert(
-                    title: "Installed On-Device",
-                    message: "Converted \(installed.name) (.apk → .jar) with \(installed.sources.count) source(s). Open it from Browse."
-                )
+                if installed.sources.isEmpty {
+                    presentAlert(
+                        title: "Installed With 0 Sources",
+                        message: "Converted \(installed.name) (.apk → .jar), but 0 sources were discovered. Check Settings → Diagnostic Logs (JVM Log) for the class-loading error."
+                    )
+                } else {
+                    presentAlert(
+                        title: "Installed On-Device",
+                        message: "Converted \(installed.name) (.apk → .jar) with \(installed.sources.count) source(s). Open it from Browse."
+                    )
+                }
             } catch {
                 presentAlert(title: "Install Failed", message: error.localizedDescription)
             }
