@@ -29,12 +29,19 @@ jobs:
       - name: Build anitail-extension-host.jar (Manga + Anime + AndroidCompat + dex2jar)
         working-directory: ios-app/extension-host
         run: |
+          set -euo pipefail
           if [ -x "./gradlew" ]; then
             ./gradlew shadowJar --no-daemon
           else
             gradle shadowJar --no-daemon
           fi
           ls -lh build/libs/anitail-extension-host.jar
+          jar tf build/libs/anitail-extension-host.jar > "$RUNNER_TEMP/host_jar_entries.txt"
+          if ! grep -Fx "kotlin/coroutines/jvm/internal/SpillingKt.class" "$RUNNER_TEMP/host_jar_entries.txt"; then
+            echo "ERROR: SpillingKt.class missing from anitail-extension-host.jar" >&2
+            exit 1
+          fi
+          echo "Verified SpillingKt.class is bundled in anitail-extension-host.jar"
 
       - name: Restore or cache OpenJDK iOS arm64 Zero runtime
         id: cache-jdk
