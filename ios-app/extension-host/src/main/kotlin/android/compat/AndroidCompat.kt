@@ -104,4 +104,8 @@ open class Context(private val dataDirPath: String = System.getProperty("java.io
             }
         }
     }
+
+    companion object {
+        const val MODE_PRIVATE: Int = 0
+    }
 }

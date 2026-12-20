@@ -37,11 +37,28 @@ jobs:
           fi
           ls -lh build/libs/anitail-extension-host.jar
           jar tf build/libs/anitail-extension-host.jar > "$RUNNER_TEMP/host_jar_entries.txt"
-          if ! grep -Fx "kotlin/coroutines/jvm/internal/SpillingKt.class" "$RUNNER_TEMP/host_jar_entries.txt"; then
-            echo "ERROR: SpillingKt.class missing from anitail-extension-host.jar" >&2
+          for entry in \
+            "kotlin/coroutines/jvm/internal/SpillingKt.class" \
+            "eu/kanade/tachiyomi/animesource/online/AnimeHttpSource.class" \
+            "eu/kanade/tachiyomi/source/online/HttpSource.class" \
+            "okhttp3/CacheControl\$Builder.class"
+          do
+            if ! grep -Fx "$entry" "$RUNNER_TEMP/host_jar_entries.txt"; then
+              echo "ERROR: $entry missing from anitail-extension-host.jar" >&2
+              exit 1
+            fi
+          done
+          javap -cp build/libs/anitail-extension-host.jar eu.kanade.tachiyomi.animesource.online.AnimeHttpSource > "$RUNNER_TEMP/anime_http_source.txt"
+          if ! grep -F "setUrlWithoutDomain" "$RUNNER_TEMP/anime_http_source.txt"; then
+            echo "ERROR: AnimeHttpSource.setUrlWithoutDomain missing from anitail-extension-host.jar" >&2
             exit 1
           fi
-          echo "Verified SpillingKt.class is bundled in anitail-extension-host.jar"
+          javap -cp build/libs/anitail-extension-host.jar 'okhttp3.CacheControl$Builder' > "$RUNNER_TEMP/cache_control_builder.txt"
+          if ! grep -F "maxAge-LRDsOJo" "$RUNNER_TEMP/cache_control_builder.txt"; then
+            echo "ERROR: OkHttp 5 CacheControl.Builder.maxAge-LRDsOJo missing from anitail-extension-host.jar" >&2
+            exit 1
+          fi
+          echo "Verified SpillingKt, real source-api, and OkHttp 5 signatures in anitail-extension-host.jar"
 
       - name: Restore or cache OpenJDK iOS arm64 Zero runtime
         id: cache-jdk

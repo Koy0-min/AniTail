@@ -24,6 +24,8 @@ open class NetworkHelper {
     val defaultUserAgent: String =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1"
 
+    open fun defaultUserAgentProvider(): String = defaultUserAgent
+
     val cookieJar: CookieJar = MemoryCookieJar()
 
     open val client: OkHttpClient = OkHttpClient.Builder()

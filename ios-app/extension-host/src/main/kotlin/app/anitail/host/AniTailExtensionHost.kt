@@ -88,6 +88,7 @@ object AniTailExtensionHost {
                 "convertApkOnly" -> handleConvertApkOnly(req)
                 "installApk" -> handleInstallApk(req)
                 "loadJar" -> handleLoadJar(req)
+                "verifyJar" -> handleVerifyJar(req)
 
                 // Manga host API (eu.kanade.tachiyomi.extension.*)
                 "getPopularManga" -> handlePopularManga(req)
@@ -168,6 +169,22 @@ object AniTailExtensionHost {
         )
     }
 
+    private fun handleVerifyJar(req: JsonObject): String {
+        val jarPath = req.get("jarPath").asString
+        val jarFile = File(jarPath)
+        val loader = loadedClassLoaders[jarFile.absolutePath]
+            ?: URLClassLoader(arrayOf(jarFile.toURI().toURL()), this.javaClass.classLoader)
+        val result = ExtensionJarVerifier.verifyJar(jarFile, loader)
+        return okResponse(
+            mapOf(
+                "jarPath" to jarFile.absolutePath,
+                "scannedClasses" to result.scannedClasses,
+                "checkedExternalClasses" to result.checkedExternalClasses,
+                "checkedExternalMethods" to result.checkedExternalMethods,
+            )
+        )
+    }
+
     private fun detectKind(pkgName: String, sources: List<Map<String, Any>>): String {
         if (pkgName.startsWith("eu.kanade.tachiyomi.animeextension.")) return "anime"
         if (pkgName.startsWith("eu.kanade.tachiyomi.extension.")) return "manga"
@@ -177,6 +194,7 @@ object AniTailExtensionHost {
     private fun loadSourcesFromJar(jarFile: File, pkgName: String): List<Map<String, Any>> {
         require(jarFile.exists()) { "JAR not found: ${jarFile.absolutePath}" }
         val loader = URLClassLoader(arrayOf(jarFile.toURI().toURL()), this.javaClass.classLoader)
+        ExtensionJarVerifier.verifyJar(jarFile, loader)
         loadedClassLoaders[jarFile.absolutePath] = loader
 
         val isAnimePkg = pkgName.startsWith("eu.kanade.tachiyomi.animeextension.")
@@ -453,8 +471,8 @@ object AniTailExtensionHost {
                         mergedHeaders[k] = vals.joinToString(", ")
                     }
                     mapOf(
-                        "url" to (v.videoUrl ?: v.url),
-                        "quality" to v.quality,
+                        "url" to v.videoUrl.ifEmpty { v.url },
+                        "quality" to v.videoTitle,
                         "headers" to mergedHeaders,
                         "subtitles" to v.subtitleTracks.map { t ->
                             mapOf("url" to t.url, "lang" to t.lang)

@@ -19,3 +19,11 @@ open class Handler(val looper: Looper = Looper.getMainLooper()) {
         return true
     }
 }
+
+object SystemClock {
+    @JvmStatic
+    fun elapsedRealtime(): Long = System.nanoTime() / 1_000_000L
+
+    @JvmStatic
+    fun uptimeMillis(): Long = elapsedRealtime()
+}
