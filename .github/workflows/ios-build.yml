@@ -203,52 +203,37 @@ jobs:
           [ -d "$JDK_DIR/lib" ] && cp -RL "$JDK_DIR/lib" "$OUT_DIR/java_bundle/" || true
           [ -d "$JDK_DIR/conf" ] && cp -RL "$JDK_DIR/conf" "$OUT_DIR/java_bundle/" || true
 
-          # Pack runtime modules into a SINGLE lib/modules jimage file (instead of ~30,000 exploded .class files)
-          # so LiveContainer/zsign can unzip and sign the IPA on-device without running out of memory.
+          # Build a clean macOS host JDK from the same OpenJDK commit (without iOS MAP_JIT/Zero
+          # working-tree patches) to obtain matching jlink + jmods and pack a single lib/modules jimage.
           if [ ! -s "$OUT_DIR/java_bundle/lib/modules" ]; then
-            JLINK_BIN=""
-            JMOD_BIN=""
-            for dir in "build/ios-aarch64-zero-release/buildjdk/jdk/bin" "build/ios-aarch64-zero-release/support/interim-image/bin"; do
-              if [ -x "$dir/jlink" ]; then
-                JLINK_BIN="$dir/jlink"
-                [ -x "$dir/jmod" ] && JMOD_BIN="$dir/jmod"
-                break
-              fi
-            done
-            if [ -z "$JLINK_BIN" ]; then
-              make JOBS="$(sysctl -n hw.ncpu)" CONF=ios-aarch64-zero-release interim-image
-              JLINK_BIN="build/ios-aarch64-zero-release/support/interim-image/bin/jlink"
-              [ -x "build/ios-aarch64-zero-release/support/interim-image/bin/jmod" ] && JMOD_BIN="build/ios-aarch64-zero-release/support/interim-image/bin/jmod"
-            fi
-            JLINK_DIR=$(dirname "$JLINK_BIN")
-            echo "Using jlink: $JLINK_BIN"
+            HOST_SRC="$RUNNER_TEMP/openjdk-host-src"
+            rm -rf "$HOST_SRC"
+            git clone "file://$WORK_DIR" "$HOST_SRC"
+            cd "$HOST_SRC"
 
-            JMODS_DIR="$RUNNER_TEMP/ios-jmods"
+            sh configure \
+              --with-conf-name=macos-host \
+              --with-jvm-variants=server \
+              --with-boot-jdk="$BOOT_JDK" \
+              --disable-warnings-as-errors
+
+            make CONF=macos-host JOBS="$(sysctl -n hw.ncpu)" images
+
+            HOST_IMG="$HOST_SRC/build/macos-host/images"
             JLINK_OUT="$RUNNER_TEMP/ios-jimage"
-            rm -rf "$JMODS_DIR" "$JLINK_OUT"
-            mkdir -p "$JMODS_DIR"
-
-            for mod_dir in "$JDK_DIR/modules"/*; do
-              [ -f "$mod_dir/module-info.class" ] || continue
-              mod=$(basename "$mod_dir")
-              if [ -n "$JMOD_BIN" ]; then
-                "$JMOD_BIN" create --target-platform ios-aarch64 --class-path "$mod_dir" "$JMODS_DIR/$mod.jmod"
-              else
-                "$JLINK_DIR/java" -m jdk.jlink/jdk.tools.jmod.Main create --target-platform ios-aarch64 --class-path "$mod_dir" "$JMODS_DIR/$mod.jmod"
-              fi
-            done
+            rm -rf "$JLINK_OUT"
 
             WANTED_MODS="java.base java.logging java.xml java.sql java.net.http java.naming java.prefs java.management jdk.crypto.ec jdk.unsupported jdk.charsets jdk.zipfs jdk.xml.dom"
             ADD_MODULES=""
             for mod in $WANTED_MODS; do
-              if [ -f "$JMODS_DIR/$mod.jmod" ]; then
+              if [ -f "$HOST_IMG/jmods/$mod.jmod" ]; then
                 ADD_MODULES="${ADD_MODULES:+${ADD_MODULES},}$mod"
               fi
             done
             echo "Packing modules into lib/modules: $ADD_MODULES"
 
-            "$JLINK_BIN" \
-              --module-path "$JMODS_DIR" \
+            "$HOST_IMG/jdk/bin/jlink" \
+              --module-path "$HOST_IMG/jmods" \
               --add-modules "$ADD_MODULES" \
               --strip-debug \
               --no-header-files \
@@ -258,6 +243,8 @@ jobs:
 
             mkdir -p "$OUT_DIR/java_bundle/lib"
             cp "$JLINK_OUT/lib/modules" "$OUT_DIR/java_bundle/lib/modules"
+            cd "$WORK_DIR"
+            rm -rf "$HOST_SRC" "$JLINK_OUT"
           fi
 
           # Ensure cacerts is a real file (not a broken symlink) so OkHttp trusts HTTPS sites
