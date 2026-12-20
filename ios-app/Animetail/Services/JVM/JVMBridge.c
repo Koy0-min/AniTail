@@ -425,7 +425,26 @@ static int worker_do_start(
         fflush(stderr);
     }
 
-    setenv("JAVA_HOME", java_home, 1);
+    /* Set JAVA_HOME before JNI_CreateJavaVM so patched os::init_system_properties_values() uses it */
+    if (setenv("JAVA_HOME", java_home, 1) != 0) {
+        int saved_errno = errno;
+        fprintf(stderr, "[JVMBridge] WARNING: setenv(JAVA_HOME) failed (errno=%d: %s)\n",
+                saved_errno, strerror(saved_errno));
+        fflush(stderr);
+    }
+    const char *env_java_home = getenv("JAVA_HOME");
+    fprintf(stderr, "[JVMBridge]   getenv(JAVA_HOME) = %s\n", env_java_home ? env_java_home : "(null)");
+    char env_modules_path[1024];
+    snprintf(env_modules_path, sizeof(env_modules_path), "%s/lib/modules", env_java_home ? env_java_home : "");
+    int acc_rc = access(env_modules_path, R_OK);
+    if (acc_rc == 0) {
+        fprintf(stderr, "[JVMBridge]   access(\"%s\", R_OK) = 0 (OK)\n", env_modules_path);
+    } else {
+        int saved_errno = errno;
+        fprintf(stderr, "[JVMBridge]   access(\"%s\", R_OK) = %d (errno=%d: %s)\n",
+                env_modules_path, acc_rc, saved_errno, strerror(saved_errno));
+    }
+    fflush(stderr);
 
     char dl_err[512] = {0};
     FnJNI_CreateJavaVM create_vm = resolve_create_java_vm(java_home, dl_err, sizeof(dl_err));

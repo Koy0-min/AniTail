@@ -41,9 +41,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios-app/ThirdParty/OpenJDK
-          key: openjdk-mobile-ios-arm64-zero-v5
+          key: openjdk-mobile-ios-arm64-zero-v6
           restore-keys: |
-            openjdk-mobile-ios-arm64-zero-v5
+            openjdk-mobile-ios-arm64-zero-v6
 
       - name: Install OpenJDK build dependencies (on cache miss)
         if: steps.cache-jdk.outputs.cache-hit != 'true'
@@ -173,6 +173,62 @@ jobs:
               print("os_bsd_zero.cpp already contains W^X symbols; no patch needed.")
           PYEOF
 
+          # Patch os::init_system_properties_values() in os_bsd.cpp to honor JAVA_HOME
+          # when statically linked into an iOS .app bundle (fail loudly if anchor is missing).
+          python3 - << 'PYEOF'
+          import pathlib, re, sys
+
+          bsd_cpp = pathlib.Path("src/hotspot/os/bsd/os_bsd.cpp")
+          if not bsd_cpp.is_file():
+              print(f"ERROR: {bsd_cpp} not found", file=sys.stderr)
+              sys.exit(1)
+
+          src = bsd_cpp.read_text()
+          pattern = re.compile(r"void\s+os::init_system_properties_values\s*\(\s*\)\s*\{")
+          matches = list(pattern.finditer(src))
+          if len(matches) != 1:
+              print(f"ERROR: Expected 1 match for os::init_system_properties_values() in {bsd_cpp}, found {len(matches)}", file=sys.stderr)
+              sys.exit(1)
+
+          injection = '''
+            {
+              const char* env_java_home = ::getenv("JAVA_HOME");
+              if (env_java_home != nullptr && env_java_home[0] != '\0') {
+                char mod_path[2048];
+                ::snprintf(mod_path, sizeof(mod_path), "%s/lib/modules", env_java_home);
+                if (::access(mod_path, R_OK) == 0) {
+                  char dll_dir[2048];
+                  ::snprintf(dll_dir, sizeof(dll_dir), "%s/lib", env_java_home);
+                  ::fprintf(stderr, "[HotSpot] JAVA_HOME override active: %s (modules=%s)\n", env_java_home, mod_path);
+                  ::fflush(stderr);
+                  Arguments::set_java_home(env_java_home);
+                  Arguments::set_dll_dir(dll_dir);
+                  Arguments::set_library_path(dll_dir);
+                  if (!os::set_boot_path('/', ':')) {
+                    int saved_errno = errno;
+                    ::fprintf(stderr, "[HotSpot] JAVA_HOME override: set_boot_path failed for '%s' (errno=%d: %s)\n",
+                              mod_path, saved_errno, ::strerror(saved_errno));
+                    ::fflush(stderr);
+                    vm_exit_during_initialization("Failed setting boot class path.", nullptr);
+                  }
+                  return;
+                } else {
+                  int saved_errno = errno;
+                  ::fprintf(stderr, "[HotSpot] JAVA_HOME override skipped: access('%s', R_OK) failed (errno=%d: %s)\n",
+                            mod_path, saved_errno, ::strerror(saved_errno));
+                  ::fflush(stderr);
+                }
+              }
+            }
+          '''
+
+          m = matches[0]
+          patched = src[:m.end()] + injection + src[m.end():]
+          assert "JAVA_HOME override active" in patched, "Patch verification failed"
+          bsd_cpp.write_text(patched)
+          print(f"Successfully patched os::init_system_properties_values() in {bsd_cpp}")
+          PYEOF
+
           sh configure \
             --disable-warnings-as-errors \
             --openjdk-target=aarch64-macos-ios \
@@ -198,6 +254,12 @@ jobs:
 
           echo "Verifying W^X Zero stubs in libjvm.a:"
           nm -gU "$OUT_DIR/ios-arm64/lib/libjvm.a" | grep -E "DefaultWXWriteMode|_jit_exec_enabled|thread_wx_enable_write_impl" || true
+          echo "Verifying JAVA_HOME override patch in libjvm.a:"
+          if ! strings "$OUT_DIR/ios-arm64/lib/libjvm.a" | grep -q "JAVA_HOME override active"; then
+            echo "ERROR: 'JAVA_HOME override active' string missing from compiled libjvm.a!"
+            exit 1
+          fi
+          echo "Verified: 'JAVA_HOME override active' is present in libjvm.a."
 
           JDK_DIR="build/ios-aarch64-zero-release/jdk"
           [ -d "$JDK_DIR/lib" ] && cp -RL "$JDK_DIR/lib" "$OUT_DIR/java_bundle/" || true
