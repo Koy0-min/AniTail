@@ -15,7 +15,11 @@ import java.util.zip.ZipFile
  *
  * Scans every class in an extension JAR and checks that every referenced external class
  * and method signature resolves against the host classpath (and JAR classloader).
- * Throws [IllegalStateException] with a complete list of unresolved references if any are missing.
+ *
+ * Warn-only: unresolved references are logged to stderr (jvm.log) and the extension
+ * is loaded anyway. References that never execute while browsing (Activity classes,
+ * preference screens/listeners) must not block installation; if something is truly
+ * missing it fails at call time with a clear NoClassDefFoundError instead.
  */
 object ExtensionJarVerifier {
     data class VerificationResult(
@@ -200,19 +204,15 @@ object ExtensionJarVerifier {
                     "${result.checkedExternalMethods} external method ref(s) all resolved."
             )
         } else {
+            // Warn-only: log unresolved references so the extension still loads.
             val sb = StringBuilder()
             sb.appendLine(
-                "[JarVerifier] FAILED ${jarFile.name}: " +
+                "[JarVerifier] WARN ${jarFile.name}: " +
                     "${missingClasses.size} missing class(es), ${missingMethods.size} missing method(s)"
             )
             missingClasses.forEach { sb.appendLine("  MISSING CLASS:  $it") }
             missingMethods.forEach { sb.appendLine("  MISSING METHOD: $it") }
             System.err.print(sb.toString())
-            throw IllegalStateException(
-                "Extension JAR verification failed for ${jarFile.name}: " +
-                    "${missingClasses.size} missing class(es), ${missingMethods.size} missing method(s). " +
-                    (missingClasses.firstOrNull() ?: missingMethods.firstOrNull() ?: "")
-            )
         }
 
         return result
