@@ -78,11 +78,18 @@ struct JNIInvokeInterface_ {
  * 167: NewStringUTF
  * 169: GetStringUTFChars
  * 170: ReleaseStringUTFChars
+ * 215: RegisterNatives
  * 228: ExceptionCheck
  */
 struct JNINativeInterface_ {
     void *slots[232];
 };
+
+typedef struct JNINativeMethod {
+    const char *name;
+    const char *signature;
+    void *fnPtr;
+} JNINativeMethod;
 
 typedef jclass (*FnFindClass)(JNIEnv *env, const char *name);
 typedef jobject (*FnExceptionOccurred)(JNIEnv *env);
@@ -96,6 +103,38 @@ typedef jobject (*FnCallStaticObjectMethodA)(JNIEnv *env, jclass clazz, jmethodI
 typedef jstring (*FnNewStringUTF)(JNIEnv *env, const char *utf);
 typedef const char *(*FnGetStringUTFChars)(JNIEnv *env, jstring str, jboolean *isCopy);
 typedef void (*FnReleaseStringUTFChars)(JNIEnv *env, jstring str, const char *chars);
+typedef jint (*FnRegisterNatives)(JNIEnv *env, jclass clazz, const JNINativeMethod *methods, jint nMethods);
+
+static anitail_cf_solver_fn g_cf_solver = NULL;
+
+void anitail_jvm_set_cloudflare_solver(anitail_cf_solver_fn solver) {
+    g_cf_solver = solver;
+}
+
+static jstring jni_cf_solve_challenge(JNIEnv *env, jclass clazz, jstring j_url, jstring j_ua) {
+    (void)clazz;
+    anitail_cf_solver_fn solver = g_cf_solver;
+    if (!solver || !j_url) {
+        return NULL;
+    }
+    FnNewStringUTF newStringUTF = (FnNewStringUTF)(*env)->slots[167];
+    FnGetStringUTFChars getStringUTFChars = (FnGetStringUTFChars)(*env)->slots[169];
+    FnReleaseStringUTFChars releaseStringUTFChars = (FnReleaseStringUTFChars)(*env)->slots[170];
+
+    const char *url_utf = getStringUTFChars(env, j_url, NULL);
+    const char *ua_utf = j_ua ? getStringUTFChars(env, j_ua, NULL) : NULL;
+    char *result_json = solver(url_utf ? url_utf : "", ua_utf ? ua_utf : "");
+
+    if (url_utf) releaseStringUTFChars(env, j_url, url_utf);
+    if (j_ua && ua_utf) releaseStringUTFChars(env, j_ua, ua_utf);
+
+    if (!result_json) {
+        return NULL;
+    }
+    jstring out = newStringUTF(env, result_json);
+    free(result_json);
+    return out;
+}
 
 typedef jint (*FnJNI_CreateJavaVM)(JavaVM **pvm, void **penv, void *args);
 
@@ -614,6 +653,29 @@ static int worker_ensure_host_class(char *err_buf, int err_buf_len) {
     }
 
     jvm_log_line("Resolved AniTailExtensionHost.dispatch(String) successfully.");
+
+    /* Register CloudflareBridge.nativeSolveChallenge(String, String) -> String (non-fatal if absent) */
+    jclass cf_cls = findClass(env, "app/anitail/host/CloudflareBridge");
+    if (cf_cls) {
+        FnRegisterNatives registerNatives = (FnRegisterNatives)(*env)->slots[215];
+        JNINativeMethod cf_method = {
+            "nativeSolveChallenge",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            (void *)jni_cf_solve_challenge
+        };
+        jint reg_rc = registerNatives(env, cf_cls, &cf_method, 1);
+        deleteLocalRef(env, cf_cls);
+        if (reg_rc == JNI_OK) {
+            jvm_log_line("Registered CloudflareBridge.nativeSolveChallenge native method.");
+        } else {
+            check_and_clear_jni_exception(env, "RegisterNatives(CloudflareBridge)", NULL, 0);
+            jvm_log_line("WARN: RegisterNatives(CloudflareBridge) failed (rc=%d).", reg_rc);
+        }
+    } else {
+        check_and_clear_jni_exception(env, "FindClass(CloudflareBridge)", NULL, 0);
+        jvm_log_line("WARN: app/anitail/host/CloudflareBridge not found in host JAR.");
+    }
+
     return 0;
 }
 

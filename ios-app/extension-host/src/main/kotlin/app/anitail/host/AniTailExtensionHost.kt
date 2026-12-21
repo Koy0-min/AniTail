@@ -44,12 +44,15 @@ object AniTailExtensionHost {
     @Volatile
     private var initialized = false
 
+    private lateinit var networkHelper: NetworkHelper
+
     @Synchronized
     private fun ensureInitialized(dataDir: String? = null) {
         if (initialized) return
         val dir = dataDir ?: System.getProperty("anitail.data.dir") ?: System.getProperty("java.io.tmpdir")
         val app = Application(dir)
         val network = NetworkHelper()
+        networkHelper = network
         val json = Json {
             ignoreUnknownKeys = true
             isLenient = true
@@ -91,6 +94,12 @@ object AniTailExtensionHost {
                 "installApk" -> handleInstallApk(req)
                 "loadJar" -> handleLoadJar(req)
                 "verifyJar" -> handleVerifyJar(req)
+
+                // Networking / Cloudflare / WebView helpers
+                "setUserAgent" -> handleSetUserAgent(req)
+                "clearCookies" -> handleClearCookies()
+                "setCookies" -> handleSetCookies(req)
+                "getSourceBaseUrl" -> handleGetSourceBaseUrl(req)
 
                 // Manga host API (eu.kanade.tachiyomi.extension.*)
                 "getPopularManga" -> handlePopularManga(req)
@@ -258,6 +267,36 @@ object AniTailExtensionHost {
         return discovered
     }
 
+    private fun handleSetUserAgent(req: JsonObject): String {
+        val ua = req.get("userAgent")?.takeIf { !it.isJsonNull }?.asString?.trim() ?: ""
+        val resolved = ua.ifEmpty { NetworkHelper.DEFAULT_USER_AGENT }
+        networkHelper.defaultUserAgent = resolved
+        println("[AniTailHost] defaultUserAgent updated -> $resolved")
+        return okResponse(mapOf("userAgent" to resolved))
+    }
+
+    private fun handleClearCookies(): String {
+        networkHelper.cookieJar.clearAll()
+        println("[AniTailHost] Cleared JVM MemoryCookieJar")
+        return okResponse(emptyMap())
+    }
+
+    private fun handleSetCookies(req: JsonObject): String {
+        val url = req.get("url")?.takeIf { !it.isJsonNull }?.asString ?: ""
+        val cookies = req.getAsJsonArray("cookies")
+        val imported = networkHelper.importCookiesFromJson(url, cookies)
+        println("[AniTailHost] Imported $imported cookie(s) from WebView for $url")
+        return okResponse(mapOf("imported" to imported))
+    }
+
+    private fun handleGetSourceBaseUrl(req: JsonObject): String {
+        val sourceId = req.get("sourceId").asString
+        val baseUrl = (animeSources[sourceId] as? AnimeHttpSource)?.baseUrl
+            ?: (mangaSources[sourceId] as? HttpSource)?.baseUrl
+            ?: ""
+        return okResponse(mapOf("baseUrl" to baseUrl))
+    }
+
     private fun registerMangaSource(src: Source, out: MutableList<Map<String, Any>>) {
         val idStr = src.id.toString()
         mangaSources[idStr] = src
@@ -268,6 +307,7 @@ object AniTailExtensionHost {
                 "lang" to src.lang,
                 "supportsLatest" to ((src as? CatalogueSource)?.supportsLatest ?: false),
                 "kind" to "manga",
+                "baseUrl" to ((src as? HttpSource)?.baseUrl ?: ""),
             )
         )
     }
@@ -282,6 +322,7 @@ object AniTailExtensionHost {
                 "lang" to src.lang,
                 "supportsLatest" to ((src as? AnimeCatalogueSource)?.supportsLatest ?: false),
                 "kind" to "anime",
+                "baseUrl" to ((src as? AnimeHttpSource)?.baseUrl ?: ""),
             )
         )
     }

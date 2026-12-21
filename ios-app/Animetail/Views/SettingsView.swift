@@ -71,6 +71,9 @@ struct SettingsView: View {
     @AppStorage("readerCustomDimmer") private var customDimmer: Double = 0
     @AppStorage("readerDoubleTapZoom") private var doubleTapZoom = true
 
+    // Advanced / Networking Preferences
+    @AppStorage(CloudflareSolver.userAgentDefaultsKey) private var defaultUserAgent: String = CloudflareSolver.defaultUserAgent
+
     @State private var authSession: ASWebAuthenticationSession?
     @State private var isSigningIn = false
     @State private var isSigningInMAL = false
@@ -83,6 +86,8 @@ struct SettingsView: View {
     @State private var exportDocument: AnimetailBackupDocument?
     @State private var showExporter = false
     @State private var showImporter = false
+    @State private var showUserAgentEditor = false
+    @State private var editingUserAgent = ""
 
     private var appVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.0"
@@ -174,6 +179,9 @@ struct SettingsView: View {
             NavigationLink { dataSettingsPage } label: {
                 MoreRow(title: "Data and storage", subtitle: "Manual & automatic backups, storage space", icon: "externaldrive")
             }
+            NavigationLink { advancedSettingsPage } label: {
+                MoreRow(title: "Advanced", subtitle: "Networking, user agent, cookies", icon: "wrench.and.screwdriver")
+            }
             NavigationLink { LogsView() } label: {
                 MoreRow(title: "Logs", subtitle: "App & JVM diagnostic logs, crash reports", icon: "doc.text.magnifyingglass")
             }
@@ -182,6 +190,73 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+    }
+
+    private var advancedSettingsPage: some View {
+        Form {
+            Section("Networking") {
+                Button {
+                    Task {
+                        await jvmHost.clearCookies()
+                        presentAlert(title: "Cookies Cleared", message: "Cleared WebView and extension host cookies.")
+                    }
+                } label: {
+                    Text("Clear cookies")
+                }
+
+                Button {
+                    editingUserAgent = defaultUserAgent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? CloudflareSolver.defaultUserAgent
+                        : defaultUserAgent
+                    showUserAgentEditor = true
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Default user agent string")
+                            .foregroundStyle(.primary)
+                        Text(defaultUserAgent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? CloudflareSolver.defaultUserAgent : defaultUserAgent)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(3)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .navigationTitle("Advanced")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showUserAgentEditor) {
+            NavigationStack {
+                Form {
+                    Section("Default user agent string") {
+                        TextEditor(text: $editingUserAgent)
+                            .font(.footnote.monospaced())
+                            .frame(minHeight: 110)
+                    }
+                    Section {
+                        Button("Reset to default") {
+                            editingUserAgent = CloudflareSolver.defaultUserAgent
+                        }
+                    }
+                }
+                .navigationTitle("User Agent")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showUserAgentEditor = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") {
+                            let trimmed = editingUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let finalUA = trimmed.isEmpty ? CloudflareSolver.defaultUserAgent : trimmed
+                            defaultUserAgent = finalUA
+                            showUserAgentEditor = false
+                            Task { await jvmHost.setUserAgent(finalUA) }
+                        }
+                        .fontWeight(.semibold)
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Sub-pages

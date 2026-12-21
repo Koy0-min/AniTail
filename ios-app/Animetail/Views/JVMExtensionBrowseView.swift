@@ -7,10 +7,16 @@ struct JVMExtensionBrowseView: View {
 
     @Environment(JVMExtensionHost.self) private var jvmHost
     @State private var items: [JVMMediaItem] = []
+    private struct WebViewTarget: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
     @State private var mode: BrowseMode = .popular
     @State private var searchText = ""
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var webViewTarget: WebViewTarget?
 
     enum BrowseMode: String, CaseIterable, Identifiable {
         case popular = "Popular"
@@ -87,9 +93,45 @@ struct JVMExtensionBrowseView: View {
         }
         .navigationTitle(source.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await openSourceWebView() }
+                } label: {
+                    Label("Open in WebView", systemImage: "globe")
+                }
+            }
+        }
+        .sheet(item: $webViewTarget) { target in
+            CloudflareWebViewSheet(
+                url: target.url,
+                userAgent: CloudflareSolver.currentUserAgent,
+                isAutomaticChallenge: false,
+                title: source.name
+            ) { ok, _, cookies in
+                guard ok else { return }
+                Task {
+                    await jvmHost.syncCookies(url: target.url, cookies: cookies)
+                    await loadBrowse()
+                }
+            }
+        }
         .searchable(text: $searchText, prompt: "Search \(source.name)…")
         .onSubmit(of: .search) { Task { await runSearch() } }
         .task(id: source.id) { await loadBrowse() }
+    }
+
+    private func openSourceWebView() async {
+        let rawURL = source.baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved: String?
+        if let rawURL, !rawURL.isEmpty {
+            resolved = rawURL
+        } else {
+            resolved = await jvmHost.getSourceBaseUrl(sourceId: source.id)
+        }
+        if let resolved, let url = URL(string: resolved) {
+            webViewTarget = WebViewTarget(url: url)
+        }
     }
 
     private func loadBrowse() async {

@@ -6,6 +6,7 @@ struct RootView: View {
     @AppStorage("appearanceMode") private var appearanceMode = AppearanceMode.system
     @AppStorage(MoreKeys.navStyle) private var navStyle = NavStyle.moveHistoryToMore
     @State private var selection: TopLevelTab = .animeLibrary
+    @State private var cloudflareSolver = CloudflareSolver.shared
 
     var body: some View {
         TabView(selection: $selection) {
@@ -20,6 +21,21 @@ struct RootView: View {
             if !style.tabs.contains(selection) { selection = .more }
         }
         .preferredColorScheme(appearanceMode.colorScheme)
+        .sheet(item: $cloudflareSolver.activeRequest) { request in
+            CloudflareWebViewSheet(
+                url: request.url,
+                userAgent: request.userAgent,
+                isAutomaticChallenge: true,
+                title: request.url.host ?? "Cloudflare Verification"
+            ) { ok, ua, cookies in
+                cloudflareSolver.finishActiveRequest(
+                    request: request,
+                    ok: ok,
+                    userAgent: ua,
+                    cookies: cookies
+                )
+            }
+        }
     }
 }
 

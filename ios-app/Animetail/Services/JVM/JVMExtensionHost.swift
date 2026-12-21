@@ -19,6 +19,16 @@ struct JVMSourceDescriptor: Codable, Identifiable, Hashable {
     let lang: String
     let supportsLatest: Bool
     let kind: JVMExtensionKind
+    let baseUrl: String?
+
+    init(id: String, name: String, lang: String, supportsLatest: Bool, kind: JVMExtensionKind, baseUrl: String? = nil) {
+        self.id = id
+        self.name = name
+        self.lang = lang
+        self.supportsLatest = supportsLatest
+        self.kind = kind
+        self.baseUrl = baseUrl
+    }
 }
 
 struct InstalledJVMExtension: Codable, Identifiable, Hashable {
@@ -130,6 +140,13 @@ final class JVMExtensionHost {
         try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: jarsDir, withIntermediateDirectories: true)
 
+        anitail_jvm_set_cloudflare_solver { urlPtr, uaPtr in
+            let url = urlPtr.map { String(cString: $0) } ?? ""
+            let ua = uaPtr.map { String(cString: $0) } ?? ""
+            let json = CloudflareSolver.shared.solveBlocking(urlString: url, userAgent: ua)
+            return strdup(json)
+        }
+
         let jvmPresent = anitail_jvm_is_available_at(javaHomeBundleURL?.path ?? "")
         isRuntimeAvailable = jvmPresent && hostJarBundleURL != nil
         if isRuntimeAvailable {
@@ -200,6 +217,11 @@ final class JVMExtensionHost {
         isStarted = true
         statusMessage = "OpenJDK Zero running (-Xint)"
         AppLogger.shared.info("Embedded JVM started successfully", category: "JVM")
+
+        // Sync saved Default User-Agent string into NetworkHelper
+        _ = try? await dispatch(op: "setUserAgent", params: [
+            "userAgent": CloudflareSolver.currentUserAgent,
+        ])
 
         // Reload previously installed `.jar` plugins into the JVM and refresh discovered sources
         struct ReloadResp: Decodable {
@@ -579,6 +601,48 @@ final class JVMExtensionHost {
                 quality: v.quality
             )
         }
+    }
+
+    // MARK: - Networking / User-Agent / Cookies / WebView
+
+    func setUserAgent(_ userAgent: String) async {
+        let trimmed = userAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = trimmed.isEmpty ? CloudflareSolver.defaultUserAgent : trimmed
+        UserDefaults.standard.set(effective, forKey: CloudflareSolver.userAgentDefaultsKey)
+        guard isStarted else { return }
+        _ = try? await dispatch(op: "setUserAgent", params: ["userAgent": effective])
+    }
+
+    func clearCookies() async {
+        await CloudflareSolver.clearAllWebViewCookies()
+        guard isStarted else { return }
+        _ = try? await dispatch(op: "clearCookies", params: [:])
+    }
+
+    func syncCookies(url: URL, cookies: [[String: Any]]) async {
+        guard !cookies.isEmpty else { return }
+        try? await ensureStarted()
+        _ = try? await dispatch(op: "setCookies", params: [
+            "url": url.absoluteString,
+            "cookies": cookies,
+        ])
+    }
+
+    func getSourceBaseUrl(sourceId: String) async -> String? {
+        try? await ensureStarted()
+        guard let raw = try? await dispatch(op: "getSourceBaseUrl", params: ["sourceId": sourceId]) else {
+            return nil
+        }
+        struct Resp: Decodable {
+            let ok: Bool
+            let baseUrl: String?
+        }
+        guard let resp = try? JSONDecoder().decode(Resp.self, from: raw),
+              resp.ok,
+              let url = resp.baseUrl,
+              !url.isEmpty
+        else { return nil }
+        return url
     }
 
     // MARK: - Internal JNI Dispatch

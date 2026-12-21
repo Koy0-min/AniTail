@@ -58,6 +58,15 @@ char *anitail_jvm_dispatch(const char *request_json);
 /// Frees a string returned by `anitail_jvm_dispatch`.
 void anitail_jvm_free_string(char *ptr);
 
+/// Callback invoked by the JVM (`app.anitail.host.CloudflareBridge.nativeSolveChallenge`)
+/// on a background JVM/OkHttp thread when a 403/503 Cloudflare challenge is encountered.
+/// Must return a newly heap-allocated UTF-8 JSON string (`strdup`/`malloc`) or NULL;
+/// the C bridge frees the returned pointer after copying it into a Java String.
+typedef char *(*anitail_cf_solver_fn)(const char *url, const char *user_agent);
+
+/// Registers the Swift Cloudflare WKWebView solver callback.
+void anitail_jvm_set_cloudflare_solver(anitail_cf_solver_fn solver);
+
 #ifdef __cplusplus
 }
 #endif
